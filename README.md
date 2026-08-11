@@ -1,98 +1,95 @@
-# zta — guardrails for AI coding agents
+# zta: guardrails for AI coding agents
 
-`zta` is a tiny, single-file tool that stops an AI coding agent from doing
-dangerous things in your project **before** they happen. It works with Claude
-Code, Codex, Cursor, and GitHub Copilot, and needs no cloud account, API key, or
-configuration to get started.
+`zta` stops an AI coding agent from doing dangerous things in your project. It
+checks each action before the action runs. It works with Claude Code, Codex,
+Cursor, and GitHub Copilot. It needs no cloud account, no API key, and no
+configuration.
 
-It blocks things like:
+`zta` blocks actions such as these:
 
-- 🗑️ **Destructive commands** — `rm -rf /`, wiping your repo, force-pushing over history
-- 🔑 **Secret leaks** — reading `.env` / SSH keys, or writing API keys into your code
-- 🌐 **Remote code execution** — `curl … | bash` and similar
-- 🛡️ **Tampering** — the agent editing its own guardrails
+- 🗑️ **Destructive commands.** `rm -rf /`, a wipe of your repo, or a force push over history.
+- 🔑 **Secret leaks.** A read of `.env` or an SSH key. A write of an API key into your code.
+- 🌐 **Remote code execution.** `curl … | bash` and similar shapes.
+- 🛡️ **Tampering.** The agent edits its own guardrails.
+- 🔌 **Unapproved MCP servers.** Every MCP tool call, until you approve the server.
 
-Unlike "be careful" notes in a prompt (which a model can ignore), `zta` enforces at
-the **tool-call boundary**: a real check that runs the instant the agent tries an
-action and can say no.
+A prompt can tell an agent to be careful. The agent can ignore the prompt.
+`zta` checks at the tool-call boundary instead. The check runs at the moment
+the agent tries an action, and it can refuse.
 
-> Think of it as a seatbelt, not an armored car — it catches the common, costly
-> mistakes. For a fully untrusted agent, pair it with Docker mode (below).
-> See [Honest limits](#honest-limits).
+> `zta` is a seatbelt, not an armored car. It stops the common and costly
+> mistakes. For an agent you do not trust, add Docker mode. Read
+> [Honest limits](#honest-limits) first.
 
 ---
 
-## Quick start (about 2 minutes)
+## Quick start
 
-**1. Install it.** Easiest is to download a prebuilt binary from the
+This takes about two minutes.
+
+**1. Install the binary.** Download a prebuilt binary from the
 [Releases](../../releases) page:
 
 ```bash
 chmod +x zta_linux_amd64
 sudo install -m755 zta_linux_amd64 /usr/local/bin/zta
-zta version                                   # confirm it's installed
+zta version                                  # confirm the install
 ```
 
-Or build from source (needs [Go](https://go.dev/dl/) 1.26+):
+To build from source, install [Go](https://go.dev/dl/) 1.26 or later:
 
 ```bash
 git clone https://github.com/networkdefendersecurity/zta.git
 cd zta
 go build -o zta ./cmd/zta
 sudo install -m755 zta /usr/local/bin/zta    # put it on your PATH
-zta version                                   # confirm it's installed
+zta version
 ```
 
-**2. Turn it on in your project.** From your repo, run one command:
+**2. Turn it on.** Run one command in your repo:
 
 ```bash
 cd ~/my-project
-zta init               # wires the guard into your agent + adds a CLAUDE.md
+zta init          # wires the guard into your agent and adds a CLAUDE.md
 ```
 
-That's it — your agent is now guarded. `zta init` defaults to Claude Code; for the
-others use `zta init --agent codex` (or `cursor`, `copilot`). It's safe to re-run
-and won't overwrite your existing settings.
+Your agent is now guarded. `zta init` uses Claude Code by default. For another
+agent, use `zta init --agent codex`, or `cursor`, or `copilot`. The command is
+safe to run again. It does not overwrite your settings.
 
-**3. Confirm it's working.** Send `zta` a dangerous command and watch it refuse:
+**3. Confirm it works.** Send `zta` a dangerous command:
 
 ```bash
 echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}' \
   | zta guard --agent claude-code; echo "exit=$?"
 ```
 
-You should see a `blocked by policy` message and `exit=2` (2 = blocked). A safe
-command like `npm test` would print `exit=0`.
+You get a `blocked by policy` message and `exit=2`. Exit code 2 means blocked.
+A safe command such as `npm test` prints `exit=0`.
 
-> **Heads up:** the agent runs `zta` by name, so the binary must stay on your
-> `PATH`. If it's missing, the guard silently does nothing — run `zta version` to
-> check, and keep `zta audit .` in your CI.
+> **Keep the binary on your PATH.** The agent runs `zta` by name. If the binary
+> is missing, the guard does nothing and says nothing. Run `zta version` to
+> check. Add `zta audit .` to your CI.
 
 ---
 
 ## Upgrading
 
-`zta` is a single binary, so upgrading is a drop-in swap — releases are additive,
-with no breaking changes or config migration. Your existing wiring keeps working
-because the hook it installs (`zta guard --agent <name>`) is stable across
-versions, so **you don't need to re-run `zta init`** to keep your current
-coverage. The exception is when a release starts gating a *new tool*: the set of
-tools the hook fires on lives in your agent's config, so picking up new coverage
-means re-wiring with `--force` (see the notes below).
+`zta` is one binary. To upgrade, replace it.
 
-> **That's a claim about wiring, not about policy fields you opt into.**
-> `allow_mcp` and `restrict_writes_to_root` are default-closed / stricter than
-> the rest of the policy, and each needs a companion allow-list populated
-> before you flip it on — see [Customizing what's
-> blocked](#customizing-whats-blocked). Enabling `restrict_writes_to_root`
-> with an empty `allow_write_outside` blocks routine writes (package caches,
-> git config, agent session state) immediately.
+Your wiring keeps working, because the hook command
+(`zta guard --agent <name>`) does not change between versions. You do not need
+to run `zta init` again to keep your current coverage.
 
-**Prebuilt binary:** download the new version for your platform from
-[Releases](../../releases), replace the old one on your `PATH`, and confirm:
+There is one exception. Your agent config holds the list of tools the hook fires
+on. When a release starts to guard a *new tool*, you must re-wire to pick up
+that coverage. The version notes below say when this applies.
+
+**Prebuilt binary:** download the new version, replace the old one on your
+`PATH`, then confirm:
 
 ```bash
-zta version                     # should print the new version
+zta version                     # prints the new version
 sha256sum -c SHA256SUMS         # optional: verify the download
 ```
 
@@ -103,44 +100,62 @@ git pull && go build -o zta ./cmd/zta
 sudo install -m755 zta /usr/local/bin/zta
 ```
 
-> **Copilot only:** if you wired Copilot before v0.2.1, force a rewrite to pick up
-> the shell-keyed (`bash`/`powershell`) hook — a plain `zta init` skips an
-> already-wired repo:
-> ```bash
-> zta init --agent copilot --force
-> ```
+### Version notes
 
-> **WebFetch & MCP (v0.4.0):** engine-level gating of `WebFetch` (SSRF shapes) and
-> MCP tool calls was added in v0.4.0. If you wired a repo before then, the new
-> binary won't see those calls until you widen the hook matcher by re-wiring:
-> ```bash
-> zta init --agent claude-code --force   # or codex
-> ```
-> Upgrading the binary alone is enough for all pre-existing shell/file coverage;
-> this `--force` step only affects the newly-added WebFetch/MCP tools.
+**Security fix: quoted and wrapped deletes.** Earlier releases did not block a
+broad `rm -rf` inside quotes or a command substitution. These forms all ran
+unguarded:
 
-> **Security fix. Upgrade recommended.** Earlier releases did not block a broad
-> `rm -rf` inside quotes or a command substitution. These forms all ran
-> unguarded: `sh -c 'rm -rf /'`, `$(rm -rf /)`, the backtick form, and
-> `rm -rf "$HOME"`. The rule anchored on a set of separator characters. That set
-> did not include quotes or parens, at either end of the match. The rule
-> therefore did not recognize the wrapped forms. The rule now anchors on word
-> boundaries. Replace the binary to get the fix. You do not need to re-wire.
->
-> A repo with its own `deny_exec` in `zta.json` **replaces** the built-in set,
-> because a policy file overrides one whole rule set at a time. Such a repo does
-> not get this fix automatically. Run `zta init --policy --force` to re-scaffold.
-> You can also copy the current `destructive-delete` pattern into your file.
+```
+sh -c 'rm -rf /'      $(rm -rf /)      `rm -rf /`      rm -rf "$HOME"
+```
+
+The rule anchored on a set of separator characters. That set held no quote or
+paren character, at either end of the match. The rule therefore did not see the
+wrapped forms. The rule now anchors on word boundaries. **Replace the binary to
+get this fix.** You do not need to re-wire.
+
+The same release changed which delete targets count as broad. `rm -rf ./build`
+and `rm -rf ./dist` now pass, because they stay inside your project. Any target
+with a `..` path component is blocked, because it leaves your project.
+
+**MCP is now closed by default.** This is a breaking change. `zta` blocks every
+MCP tool call until you name the servers you trust. See
+[MCP tool calls](#mcp-tool-calls). If your agent uses MCP, add an `allow_mcp`
+rule before you upgrade.
+
+**Policy files do not receive rule fixes.** A repo with its own `deny_exec` in
+`zta.json` **replaces** the built-in set. A policy file overrides one whole rule
+set at a time. Run `zta init --policy --force` to re-scaffold, or copy the
+current rule into your file.
+
+**Copilot wired before v0.2.1.** Force a rewrite to pick up the shell-keyed hook.
+A plain `zta init` skips a repo that is already wired:
+
+```bash
+zta init --agent copilot --force
+```
+
+**Repos wired before v0.4.0.** v0.4.0 added gating for `WebFetch` and MCP tool
+calls. Your agent config decides which tools the hook sees, so re-wire to widen
+it:
+
+```bash
+zta init --agent claude-code --force   # or codex
+```
+
+A binary swap alone covers every shell and file rule. This step only adds the
+WebFetch and MCP tools.
 
 ---
 
-## How it works (30 seconds)
+## How it works
 
-`zta init` adds a small hook to your agent's config (for Claude Code, a
-`PreToolUse` hook in `.claude/settings.json`). Every time the agent wants to run a
-command or touch a file, the hook asks `zta`, which checks it against a built-in
-security policy and allows or blocks it. The policy is **baked into the binary**,
-so it's safe out of the box with zero setup.
+`zta init` adds a small hook to your agent config. For Claude Code, this is a
+`PreToolUse` hook in `.claude/settings.json`. The agent then asks `zta` before
+it runs a command or touches a file. `zta` checks the request against a security
+policy and returns allow or block. The policy is built into the binary, so the
+tool is safe with no setup.
 
 ```mermaid
 flowchart TD
@@ -149,76 +164,84 @@ flowchart TD
     ADAPTER --> EVENT["policy.Event<br/>action, command, path, url"]
     SANDBOXPKG --> EVENT
     EVENT --> ENGINE["internal/engine<br/>evaluate, first match wins"]
-    POLICY["internal/policy<br/>6 rule sets"] --> ENGINE
+    POLICY["internal/policy<br/>8 rule sets"] --> ENGINE
     ENGINE --> ALLOW["allow<br/>exit 0, command runs"]
     ENGINE --> BLOCK["block<br/>exit 2 or 126, reason"]
     ALLOW --> AUDIT["internal/auditlog<br/>.zta/logs/audit.jsonl"]
     BLOCK --> AUDIT
 ```
 
-There are three ways to wire it up, depending on your agent:
+You can wire `zta` in three ways:
 
-| Mode | Command | When to use |
+| Mode | Command | Use it when |
 |------|---------|-------------|
-| **Hook** *(recommended)* | `zta init` | Claude Code, Codex, Cursor, Copilot — the agent calls `zta` on every action |
-| **Sandbox** | `zta run -- <agent>` | Any CLI agent, even ones with no hooks |
-| **Container** | `zta run --backend=docker --image=<img> -- <agent>` | Strongest isolation (needs Docker), e.g. `zta run --backend=docker --image=node:20 -- claude` |
+| **Hook** *(recommended)* | `zta init` | Your agent supports hooks. Claude Code, Codex, Cursor, and Copilot all do. |
+| **Sandbox** | `zta run -- <agent>` | Your agent has no hooks. Works with any CLI agent. |
+| **Container** | `zta run --backend=docker --image=<img> -- <agent>` | You need real isolation. Requires Docker. |
+
+Container example: `zta run --backend=docker --image=node:20 -- claude`
 
 ---
 
 ## Everyday use
 
-After `zta init`, **just use your agent normally** — `zta` runs invisibly and only
-speaks up to block something, showing the agent a clear reason so it can adjust.
+After `zta init`, use your agent as normal. `zta` stays quiet. It speaks only to
+block an action, and it tells the agent why, so the agent can adjust.
 
-**Run any agent through the sandbox** (no hook setup needed):
+**Run any agent through the sandbox.** No hook setup is needed:
 
 ```bash
-zta run -- aider           # or codex, cursor-agent … even: zta run -- bash
+zta run -- aider           # or codex, cursor-agent, or even: zta run -- bash
 ```
 
-**See what's allowed vs blocked.** Every decision is logged as one line to
-`.zta/logs/audit.jsonl` in your project (it records the command/path, **never**
-secret contents). Watch them stream in with `zta log`, which tails the log live
-by default:
+**See what was allowed and blocked.** `zta` writes one line for each decision to
+`.zta/logs/audit.jsonl` in your project. The log records the command and the
+path. It never records file content, because that content may be the secret a
+rule is blocking.
 
 ```bash
-zta log                # follow decisions live (tail -f style)
-zta log --blocked      # only what was blocked (or --allowed)
-zta log --no-follow    # print recent decisions and exit
-zta log -n 50          # show the last 50 first;  --json for raw JSONL
+zta log                # follow decisions live
+zta log --blocked      # show only blocks. Use --allowed for the reverse
+zta log --no-follow    # print recent decisions, then exit
+zta log -n 50          # show the last 50 first. Use --json for raw JSONL
 ```
 
-Each line reads `time · DECISION · action · command/path`, with the
-`[control/rule]` that fired shown on blocks.
+Each line reads `time · DECISION · action · command/path`. A block also shows
+the `[control/rule]` that fired.
 
-**Check your setup is solid** (great as a CI step):
+For a shell command, the record also holds a `shell` field. This field shows the
+commands the shell would really run, after `zta` unwraps forms such as `sh -c`
+and `sudo`. It reports nothing to enforce yet. It exists so you can compare a
+structural view against the current rules on real traffic. See
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+**Check your setup.** This works well as a CI step:
 
 ```bash
-zta audit .                # scores your config and fails if it isn't guarded
+zta audit .           # scores your config and fails if the repo is not guarded
 ```
 
 ---
 
-## Customizing what's blocked
+## What is blocked
 
-The defaults already cover the common dangers — no config needed:
+The defaults cover the common dangers. You need no config.
 
 | Blocks | Examples |
 |--------|----------|
-| Destructive deletes & remote code | `rm -rf /`, `curl … \| bash` |
-| Credential access | reading `.env`, SSH keys, `.aws/credentials` |
-| Secrets in code | committing API keys, tokens, private keys |
-| Tampering | writing to `.claude/`, `.zta/`, `.git/`, or the active `--policy` file itself |
-| Web-fetch SSRF | fetching `169.254.169.254` (cloud metadata), `localhost`/private IPs, `file://` URLs |
-| MCP tool calls | **every call, until you allow-list a server** (see below) |
+| Destructive deletes and remote code | `rm -rf /`, `curl … \| bash` |
+| Credential access | reads of `.env`, SSH keys, `.aws/credentials` |
+| Secrets in code | commits of API keys, tokens, private keys |
+| Tampering | writes to `.claude/`, `.zta/`, `.git/`, or the active policy file |
+| Web-fetch SSRF | fetches of `169.254.169.254`, `localhost`, private IPs, `file://` URLs |
+| MCP tool calls | every call, until you approve a server |
 
-Beyond shell commands and file access, the guard also gates the agent's
-**`WebFetch`** (blocking the SSRF shapes above) and every **MCP** tool call
-(`mcp__*`). MCP is the one exception to "deny-list, nothing blocked out of the
-box": server capabilities vary too widely to guess which tools are dangerous,
-so `zta` blocks all of them until you name the ones you trust with an
-`allow_mcp` rule:
+### MCP tool calls
+
+MCP is the one exception to "nothing is blocked out of the box". Server
+capabilities vary too much to guess which tools are dangerous. A shell server
+and a docs-search server are not the same risk. So `zta` blocks every MCP call
+until you name the servers you trust:
 
 ```json
 { "allow_mcp": [
@@ -228,14 +251,15 @@ so `zta` blocks all of them until you name the ones you trust with an
 ] }
 ```
 
-`deny_mcp` still works for carving one tool back out of a server you otherwise
-allow broadly (e.g. allow `^mcp__github__` but deny the delete-repo tool).
+Use `deny_mcp` to remove one tool from a server you otherwise allow. For
+example, allow `^mcp__github__` but deny the delete-repo tool.
 
-To add your own rules, create a `zta.json` (start one with `zta init --policy`) and
-pass it with `--policy`. Once wired in, that file is itself write-protected — the
-agent can't edit it to loosen its own rules, since the guard blocks a write to
-the same path it was launched with. Each rule is just a name + a regex. For
-example, to block `terraform apply`:
+### Your own rules
+
+Create a `zta.json` to add rules. Start one with `zta init --policy`, then pass
+it with `--policy`. Each rule is a name and a regular expression.
+
+This example blocks `terraform apply`:
 
 ```json
 { "deny_exec": [
@@ -245,86 +269,106 @@ example, to block `terraform apply`:
 ] }
 ```
 
-### Confining writes to the repo (opt-in)
+`zta` write-protects the policy file that it is running under. The agent cannot
+edit the file to loosen its own rules.
 
-The rules above are a deny-list: named dangerous things are blocked, everything
-else passes. For file **writes** you can flip that around and allow only the
+### Confine writes to the repo
+
+The rules above are a deny-list. They block named dangerous things and allow
+everything else. For file writes, you can invert this and allow only your
 project tree:
 
 ```json
 { "restrict_writes_to_root": true }
 ```
 
-Every write whose destination resolves outside the project root is then denied.
-Paths are canonicalized first, so `../` traversal and symlinks don't get around
-it. Notably this also closes writes to your **global** agent config
-(`~/.claude/settings.json` — how the guard itself is wired), which the
-repo-scoped tamper rules never covered.
+`zta` then denies every write that resolves outside the project root. It
+canonicalizes each path first, so `../` traversal and symlinks cannot get past
+the check. This also closes writes to your global agent config, such as
+`~/.claude/settings.json`. The repo-scoped tamper rules never covered that file.
 
-It's off by default because it's stricter than the rest of the policy and would
-break repos that rely on writing outside the tree. `allow_write_outside` holds
-the exceptions — `/tmp`, `/var/tmp`, and `~/.claude/plans/` by default. Widen it
-for your repo, but keep the patterns tight: unlike every other rule set, these
-*weaken* the policy, and a pattern like `.*` silently turns the restriction off.
+This option is off by default. It is stricter than the rest of the policy, and
+it would break repos that write outside the tree on purpose.
 
-Read this alongside [Honest limits](#honest-limits) — it covers writes the agent
-declares through a write tool, which is not every write it can make.
+`allow_write_outside` holds the exceptions. The defaults are `/tmp`, `/var/tmp`,
+and `~/.claude/plans/`. Widen the list for your repo, but keep each pattern
+tight. These rules *weaken* the policy, unlike every other rule set. A pattern
+such as `.*` turns the restriction off and gives no warning.
+
+Read [Honest limits](#honest-limits) with this section. The check covers writes
+the agent declares through a write tool. That is not every write it can make.
 
 ---
 
 ## Honest limits
 
-`zta` is a strong, deterministic guardrail — not a bulletproof sandbox. Be
-clear-eyed about what it does and doesn't do:
+`zta` is a strong, predictable guardrail. It is not a sandbox. Be clear about
+what it does not do.
 
-- It matches **common command shapes**, not every possible trick. A determined
-  model can reach for an interpreter (`perl -e unlink`) or an obscure variant.
-- The **sandbox (shim) mode is a guardrail, not a cage.** It runs as you, so an
-  actively-malicious or prompt-injected agent can step around it. For that threat,
-  use **`--backend=docker`**, which the operating system enforces.
-- The **hook mode relies on the agent honoring its hooks** (Claude Code, Codex,
-  Cursor, and Copilot do today).
-- **Web-fetch gating covers SSRF shapes** (metadata endpoints, internal
-  addresses, non-web schemes), **not** exfiltration to an arbitrary public host —
-  there's no reliable deterministic signal for that, so it's left to the sandbox
-  tier's `--network none`. Likewise, only the agent's *declared* `WebFetch`/MCP
-  tool calls are seen; a raw socket opened inside a `Bash` command is the shell
-  guard's job, and true network containment belongs to Docker mode.
-- **`restrict_writes_to_root` covers declared write tools**, not every write.
-  It sees a write only when the agent hands over a destination path — Claude's
-  `Write`/`Edit`/`NotebookEdit` and the equivalents. A redirect inside a `Bash`
-  command (`echo x > ~/.bashrc`) is judged as shell text by the exec rules, and
-  Codex's `apply_patch` carries no destination path at all, so neither reaches
-  the check. Both are tracked as `GAP` cases in `redteam/cases.json`. For a real
-  filesystem boundary, use `--backend=docker`.
+- **It matches common command shapes, not every trick.** A determined model can
+  reach for an interpreter, such as `perl -e unlink`, or an unusual variant.
+- **Sandbox (shim) mode is a guardrail, not a cage.** It runs as you. An agent
+  that is actively hostile, or that has been prompt-injected, can step around
+  it. Use `--backend=docker` for that threat. The operating system enforces it.
+- **Hook mode needs the agent to honor its hooks.** Claude Code, Codex, Cursor,
+  and Copilot all do today.
+- **Web-fetch gating covers SSRF shapes only.** It blocks metadata endpoints,
+  internal addresses, and non-web schemes. It does not block exfiltration to an
+  arbitrary public host. No reliable signal exists for that, so Docker mode and
+  `--network none` handle it. `zta` also sees only the tool calls the agent
+  declares. A raw socket opened inside a `Bash` command is the shell guard's
+  job.
+- **`restrict_writes_to_root` covers declared write tools.** It sees a write
+  only when the agent supplies a destination path, as Claude's `Write`, `Edit`,
+  and `NotebookEdit` do. A redirect inside a `Bash` command, such as
+  `echo x > ~/.bashrc`, is judged as shell text by the exec rules. Codex
+  `apply_patch` carries no destination path at all. Neither reaches the check.
+  `redteam/cases.json` tracks both as `GAP` cases.
+- **Credential rules match a mention, not a read.** The rules look for
+  credential paths anywhere in the command text. A commit message that names
+  `.env` can trigger one. A text matcher cannot tell `cat .env` from prose
+  about `.env`.
+- **A command name that starts with a guarded verb can false-positive.** `mvn`
+  starts with `mv`, and `cpio` starts with `cp`. This matters only when a policy
+  path appears on the same line.
 
-Bottom line: `zta` stops the expensive accidents and most bad behavior. Pair it
-with Docker mode and good repo hygiene for anything you don't fully trust.
+In short: `zta` stops the expensive accidents and most bad behavior. For an
+agent you do not trust, add Docker mode and good repo hygiene.
 
 ---
 
-## Requirements & notes
+## Requirements
 
-- **To build:** Go 1.26+. **To run:** the binary is static and dependency-free.
-- Hook mode works on Linux, macOS, and Windows; **sandbox mode is Unix-only**.
-- Full design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+- **To build:** Go 1.26 or later.
+- **To run:** a static binary. It needs no runtime, no cgo, and no shared
+  libraries.
+- **Platforms:** hook mode runs on Linux, macOS, and Windows. Sandbox mode is
+  Unix-only.
+- **Dependencies:** the binary links one third-party module, `mvdan.cc/sh/v3`,
+  which parses shell commands. `go.mod` and `go.sum` pin it by version and hash.
+  Run `go list -deps ./cmd/zta` to see the full list.
+- Design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
-### bash vs. PowerShell (Windows)
+### bash and PowerShell on Windows
 
-The `zta` binary is cross-platform and the hook enforcement fires the same way in
-both shells. The difference is in **what gets caught**:
+The binary is cross-platform. Hook enforcement fires the same way in both
+shells. The difference is in what the rules catch.
 
 | | bash / zsh (Linux, macOS, WSL) | PowerShell (native Windows) |
 |---|---|---|
-| `zta init` / `zta guard` (hook tier) | ✅ | ✅ |
-| `zta run` (sandbox / Docker tier) | ✅ | ❌ Unix-only |
-| Secret scanning & `force-push` rules | ✅ | ✅ (shell-agnostic) |
-| Destructive / remote-code rules | ✅ | ⚠️ tuned for POSIX syntax — `Remove-Item -Recurse -Force`, `iwr … \| iex` and other PowerShell-native forms are **not** matched yet |
+| `zta init` and `zta guard` (hook tier) | ✅ | ✅ |
+| `zta run` (sandbox and Docker tier) | ✅ | ❌ Unix-only |
+| Secret scanning and `force-push` rules | ✅ | ✅ shell-agnostic |
+| Destructive and remote-code rules | ✅ | ⚠️ tuned for POSIX syntax |
 
-**Recommendation:** on Windows, run your agent under **WSL or Git Bash** for full
+The destructive rules assume bash syntax. PowerShell forms such as
+`Remove-Item -Recurse -Force` and `iwr … | iex` do not match yet.
+
+**On Windows, run your agent under WSL or Git Bash.** That gives you full
 coverage. A native PowerShell session still gets hook enforcement, secret
-scanning, and the git/tamper guards, but the default destructive-command rules
-assume bash syntax, so it's the weaker setup.
+scanning, and the git and tamper guards. It is the weaker setup.
+
+---
 
 ## Development
 
@@ -332,14 +376,15 @@ assume bash syntax, so it's the weaker setup.
 go test ./... && go vet ./... && gofmt -l .    # gofmt should print nothing
 ```
 
-CI runs tests, vet, cross-compile, `zta audit`, and a guard smoke-test on every PR.
+CI runs tests, vet, cross-compile, `zta audit`, and a guard smoke-test on every
+pull request.
 
-To check that everything the policy is supposed to block is actually
-blocked — every rule, every evasion shape from the security audit, every
-adapter, plus a live-agent checklist against a real hook — see
-[`redteam/README.md`](redteam/README.md).
+To prove that everything the policy should block is blocked, see
+[`redteam/README.md`](redteam/README.md). It covers every rule, every evasion
+shape from the security audit, every adapter, and a live-agent checklist against
+a real hook.
 
-Tag `vX.Y.Z` to publish binaries.
+To publish binaries, tag a release as `vX.Y.Z`.
 
-v0.1 — derived from Anthropic, *Zero Trust for AI Agents* (2026). Control mappings
+v0.1 derives from Anthropic, *Zero Trust for AI Agents* (2026). Control mappings
 are advisory.

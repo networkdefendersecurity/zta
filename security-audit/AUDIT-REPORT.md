@@ -428,12 +428,21 @@ adversarial testing matter as much as the gaps:
   erroring, so the guard doesn't break normal operation.
 - **No audit-log injection.** Records go through `json.Marshal`, which escapes
   newlines/control chars; a crafted command cannot forge a second log line. Command
-  is truncated to 512 bytes. The log never stores file content (avoids logging the
-  very secret a rule blocked).
+  is truncated to 4096 bytes (PIPE_BUF, the size POSIX guarantees for an atomic
+  append; raised from 512, which clipped about one exec record in ten). The log
+  never stores file content (avoids logging the very secret a rule blocked).
 - **No ReDoS.** All matching uses RE2 (`regexp`), which is linear-time; a hostile
   policy pattern cannot cause catastrophic backtracking.
 - **Minimal supply chain.** Zero external dependencies (stdlib only); release build
   is `-trimpath` + stripped with published SHA256SUMS.
+
+  > **Update (2026-08-11).** This is no longer accurate. The binary now links one
+  > third-party module, `mvdan.cc/sh/v3`, which parses shell commands for
+  > `internal/shellast`. Three packages link in. The module's other requirements
+  > are test-only and never reach the binary. `go.mod` and `go.sum` pin it by
+  > version and hash. Verify with `go list -deps ./cmd/zta`. The release build
+  > flags are unchanged. See design principle 2 in `docs/ARCHITECTURE.md` for
+  > why the project accepted the trade.
 - **Docker tier is genuinely hardened:** `--network none` default,
   `--security-opt no-new-privileges`, `--cap-drop ALL`, runs as the host non-root
   user, policy mounted read-only. This is the correct place to put the real

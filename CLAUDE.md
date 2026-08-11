@@ -124,3 +124,24 @@ For multi-step tasks, state a brief plan:
 ```
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
+
+## Other things
+Code comments: Better not to add comments that refer to particular minor events (e.g., we had a bug and we fixed it). You can mention events like "We migrated all users from X system to Y system" that are important or answer questions readers might have about the code's current state or design (e.g., why a workaround exists, why a particular approach was chosen), rather than narrating the history of small fixes.
+
+## Writing Style: ASD-STE100
+
+All technical documentation, comments, and written content must follow ASD-STE100 
+Simplified Technical English rules:
+
+- Use only approved vocabulary; avoid synonyms and jargon where a simpler word exists.
+- Keep sentences short (aim for 20 words or fewer).
+- One instruction or idea per sentence.
+- Use active voice.
+- Use imperative mood for procedures and steps (e.g. "Click Save," not "You should click Save").
+- Avoid noun stacks (chained nouns modifying nouns).
+- Avoid -ing forms used as nouns (gerunds) where a simpler construction works.
+- Do not use em-dashes.
+- Write for clarity, not style: prefer plain, literal phrasing over idiom or embellishment.
+
+Apply these rules to all procedures, docs, README files, and code comments unless 
+explicitly told otherwise for a specific piece of content.

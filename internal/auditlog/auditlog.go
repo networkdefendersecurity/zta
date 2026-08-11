@@ -14,7 +14,17 @@ import (
 	"github.com/networkdefendersecurity/zta/internal/policy"
 )
 
-const maxCommand = 512 // cap logged command length to keep lines small and append atomic
+// maxCommand caps the logged length of a command or URL.
+//
+// The cap exists so one record stays small enough to append atomically. 4096 is
+// PIPE_BUF, the size POSIX guarantees for an atomic append, so a record at this
+// bound cannot interleave with a concurrent writer.
+//
+// It was 512, which clipped about one exec record in ten on a real project. A
+// clipped command cannot be re-analyzed later: cutting mid-heredoc or mid-quote
+// produces text that fails to parse for a reason that has nothing to do with
+// what actually ran, which reads as a parser problem rather than a logging one.
+const maxCommand = 4096
 
 // Record is one line of the audit log.
 type Record struct {

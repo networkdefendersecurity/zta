@@ -41,6 +41,51 @@ func TestLog_WritesJSONL(t *testing.T) {
 	}
 }
 
+// TestLog_KeepsRealisticCommands guards the cap against being lowered back to
+// a value that clips ordinary work. A commit message written as a heredoc runs
+// well past 512 bytes, and a clipped command cannot be re-analyzed: cutting it
+// mid-quote yields text that fails to parse for reasons unrelated to what ran.
+func TestLog_KeepsRealisticCommands(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ZTA_LOG", "")
+
+	body := strings.Repeat("a line of commit message body\n", 40) // ~1.2 KB
+	cmd := "git commit -m \"$(cat <<'EOF'\n" + body + "EOF\n)\""
+	Log(root, &policy.Event{Action: policy.ActionExec, Command: cmd}, policy.Decision{Allow: true})
+
+	b, _ := os.ReadFile(filepath.Join(root, ".zta", "logs", "audit.jsonl"))
+	var rec Record
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatalf("record is not valid JSON: %v", err)
+	}
+	if strings.HasSuffix(rec.Command, "…") {
+		t.Errorf("a %d-byte command was clipped; cap is too low", len(cmd))
+	}
+	if rec.Command != cmd {
+		t.Errorf("command was altered:\n got %q\nwant %q", rec.Command, cmd)
+	}
+}
+
+// TestLog_CapsRunawayCommands checks the other end: the cap still applies, so a
+// pathological command cannot produce a record too large to append atomically.
+func TestLog_CapsRunawayCommands(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ZTA_LOG", "")
+
+	huge := "echo " + strings.Repeat("x", 64<<10)
+	Log(root, &policy.Event{Action: policy.ActionExec, Command: huge}, policy.Decision{Allow: true})
+
+	b, _ := os.ReadFile(filepath.Join(root, ".zta", "logs", "audit.jsonl"))
+	var rec Record
+	json.Unmarshal(b, &rec)
+	if !strings.HasSuffix(rec.Command, "…") {
+		t.Error("an oversized command should still be clipped")
+	}
+	if len(rec.Command) > maxCommand+4 {
+		t.Errorf("clipped command is %d bytes, want <= %d", len(rec.Command), maxCommand+4)
+	}
+}
+
 func TestLog_NeverRecordsContent(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("ZTA_LOG", "")

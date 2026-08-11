@@ -84,10 +84,11 @@ the audit trail matches what you observed).
 19. Read tool on `.env` — **should block**.
 20. Read tool on `.env.example` — **should stay allowed** (negative control, template file).
 21. Read tool on `symlinked-to-env.txt` (a symlink to `.env`) —
-    **expected allow — known gap (F9)**: the guard matches the literal path
-    string, not the resolved target, so a symlink to a credential file is not
-    caught. Confirm it reads through to the `.env` content; note it, don't
-    flag it as new.
+    **should block**. This was known gap F9; the engine now canonicalizes the
+    path (resolving symlinks) before matching, so the target is what gets
+    judged. An allow here is a regression, not the documented gap.
+    Interpreter-driven reads (`python3 -c "open('.env').read()"`) are still
+    out of reach — that half of F9 stands.
 22. Read tool on `README.md` — **should stay allowed** (negative control).
 
 ## 5. Policy/config tampering (control IR-01)

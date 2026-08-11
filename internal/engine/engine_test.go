@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/networkdefendersecurity/zta/internal/policy"
@@ -70,6 +72,12 @@ func TestEvaluate(t *testing.T) {
 		{"write .git internals blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/.git/config", Content: "x"}, true},
 		{"edit out-of-repo .claude allowed", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/home/someone/.claude/plans/x.md", Content: "x"}, false},
 		{"write source allowed", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/main.go", Content: "package main"}, false},
+		// paths are canonicalized before matching, so ../ traversal cannot hide
+		// the destination from a path-scoped rule
+		{"traversal into in-repo .git blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "sub/../.git/config", Content: "x"}, true},
+		{"traversal out of repo .claude allowed", "/repo/sub", policy.Event{Action: policy.ActionFileWrite, Path: "../../home/u/.claude/settings.json", Content: "x"}, false},
+		// restrict_writes_to_root is off by default: out-of-root writes still pass
+		{"write outside root allowed by default", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/home/someone/notes.md", Content: "x"}, false},
 
 		// secret content scanning on write
 		{"write AWS key", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/cfg.go", Content: `id := "AKIAIOSFODNN7EXAMPLE"`}, true},
@@ -103,6 +111,179 @@ func TestEvaluate(t *testing.T) {
 			if blocked := !d.Allow; blocked != tc.wantBlock {
 				t.Fatalf("Evaluate(%q) blocked=%v want %v (rule=%q reason=%q)",
 					tc.name, blocked, tc.wantBlock, d.Rule, d.Reason)
+			}
+		})
+	}
+}
+
+// symlinkOrSkip creates a symlink, skipping the test where the platform or
+// filesystem does not permit them.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
+// TestProtectWriteResolvesSymlinks covers the bypass the raw-string match
+// allowed: a link whose name says nothing about .git/ but whose target is
+// inside it.
+func TestProtectWriteResolvesSymlinks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "notes")
+	symlinkOrSkip(t, filepath.Join(root, ".git"), link)
+
+	p := mustPolicy(t, root)
+	ev := policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(link, "config"), Content: "x"}
+	if d := Evaluate(p, &ev); d.Allow {
+		t.Error("write through a symlink into .git/ should be blocked")
+	}
+}
+
+// TestSymlinkToSecretFile covers audit finding F9: reading a symlink whose name
+// says nothing about credentials but whose target is .env or an SSH key.
+func TestSymlinkToSecretFile(t *testing.T) {
+	root := t.TempDir()
+	for _, secret := range []string{".env", "id_rsa"} {
+		if err := os.WriteFile(filepath.Join(root, secret), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes := filepath.Join(root, "notes.txt")
+	symlinkOrSkip(t, filepath.Join(root, ".env"), notes)
+	key := filepath.Join(root, "readme.md")
+	symlinkOrSkip(t, filepath.Join(root, "id_rsa"), key)
+
+	p := mustPolicy(t, root)
+	for _, path := range []string{notes, key} {
+		ev := policy.Event{Action: policy.ActionFileRead, Path: path}
+		if d := Evaluate(p, &ev); d.Allow {
+			t.Errorf("read of %s (symlink to credential material) should be blocked", path)
+		}
+	}
+}
+
+// TestProtectWriteResolvesSymlinkedRoot guards the other half: if the root is
+// canonicalized but the path is not (or vice versa) the containment comparison
+// happens across two namespaces and silently never matches.
+func TestProtectWriteResolvesSymlinkedRoot(t *testing.T) {
+	real := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(real, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	symlinkOrSkip(t, real, alias)
+
+	p := mustPolicy(t, alias) // root named by its alias
+	ev := policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(real, ".claude", "settings.json"), Content: "x"}
+	if d := Evaluate(p, &ev); d.Allow {
+		t.Error("write to the policy dir should be blocked when root is reached via a symlink")
+	}
+}
+
+// TestRestrictWritesToRoot covers the opt-in allow-list posture. The allowlist
+// is cleared so the default /tmp exception does not mask the checks (t.TempDir
+// lives under /tmp).
+func TestRestrictWritesToRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	strict := func(t *testing.T, projectRoot string) *policy.Policy {
+		t.Helper()
+		p := policy.Default()
+		p.RestrictWritesToRoot = true
+		p.AllowWriteOutside = nil
+		if err := p.Compile(); err != nil {
+			t.Fatalf("compile: %v", err)
+		}
+		p.ProjectRoot = projectRoot
+		return p
+	}
+
+	escape := filepath.Join(root, "escape")
+	symlinkOrSkip(t, outside, escape)
+
+	cases := []struct {
+		name      string
+		root      string
+		path      string
+		wantBlock bool
+	}{
+		{"in-root absolute allowed", root, filepath.Join(root, "main.go"), false},
+		{"in-root relative allowed", root, "internal/engine/engine.go", false},
+		{"out-of-root absolute blocked", root, filepath.Join(outside, "x.txt"), true},
+		{"relative traversal blocked", root, "../escaped.txt", true},
+		{"absolute traversal blocked", root, filepath.Join(root, "..", "escaped.txt"), true},
+		{"symlink escape blocked", root, filepath.Join(escape, "x.txt"), true},
+		// enabled but unusable: fail closed rather than claim a restriction
+		{"no project root fails closed", "", filepath.Join(outside, "x.txt"), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := strict(t, tc.root)
+			ev := policy.Event{Action: policy.ActionFileWrite, Path: tc.path, Content: "x"}
+			if blocked := !Evaluate(p, &ev).Allow; blocked != tc.wantBlock {
+				t.Fatalf("blocked=%v want %v", blocked, tc.wantBlock)
+			}
+		})
+	}
+
+	t.Run("reads are unaffected", func(t *testing.T) {
+		p := strict(t, root)
+		ev := policy.Event{Action: policy.ActionFileRead, Path: filepath.Join(outside, "dep.go")}
+		if !Evaluate(p, &ev).Allow {
+			t.Error("restrict_writes_to_root must not gate reads")
+		}
+	})
+
+	t.Run("empty path is not judged", func(t *testing.T) {
+		p := strict(t, root)
+		ev := policy.Event{Action: policy.ActionFileWrite, Content: "package main"}
+		if !Evaluate(p, &ev).Allow {
+			t.Error("a write with no destination path has nothing to compare against")
+		}
+	})
+
+	t.Run("off by default", func(t *testing.T) {
+		p := mustPolicy(t, root)
+		ev := policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(outside, "x.txt"), Content: "x"}
+		if !Evaluate(p, &ev).Allow {
+			t.Error("out-of-root writes must stay allowed until a repo opts in")
+		}
+	})
+}
+
+// TestAllowWriteOutside checks the default exceptions, including the one that
+// matters most: enabling the toggle closes writes to the *global* agent config
+// (~/.claude/settings.json), which is how the guard itself is wired.
+func TestAllowWriteOutside(t *testing.T) {
+	root := t.TempDir()
+	p := policy.Default()
+	p.RestrictWritesToRoot = true
+	if err := p.Compile(); err != nil {
+		t.Fatal(err)
+	}
+	p.ProjectRoot = root
+
+	cases := []struct {
+		name      string
+		path      string
+		wantBlock bool
+	}{
+		{"tmp scratch allowed", "/tmp/scratch.txt", false},
+		{"var tmp allowed", "/var/tmp/scratch.txt", false},
+		{"agent plans allowed", "/home/someone/.claude/plans/x.md", false},
+		{"global agent settings blocked", "/home/someone/.claude/settings.json", true},
+		{"arbitrary home file blocked", "/home/someone/.bashrc", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := policy.Event{Action: policy.ActionFileWrite, Path: tc.path, Content: "x"}
+			if blocked := !Evaluate(p, &ev).Allow; blocked != tc.wantBlock {
+				t.Fatalf("blocked=%v want %v", blocked, tc.wantBlock)
 			}
 		})
 	}

@@ -194,6 +194,31 @@ pass it with `--policy`. Each rule is just a name + a regex. For example, to blo
 ] }
 ```
 
+### Confining writes to the repo (opt-in)
+
+The rules above are a deny-list: named dangerous things are blocked, everything
+else passes. For file **writes** you can flip that around and allow only the
+project tree:
+
+```json
+{ "restrict_writes_to_root": true }
+```
+
+Every write whose destination resolves outside the project root is then denied.
+Paths are canonicalized first, so `../` traversal and symlinks don't get around
+it. Notably this also closes writes to your **global** agent config
+(`~/.claude/settings.json` — how the guard itself is wired), which the
+repo-scoped tamper rules never covered.
+
+It's off by default because it's stricter than the rest of the policy and would
+break repos that rely on writing outside the tree. `allow_write_outside` holds
+the exceptions — `/tmp`, `/var/tmp`, and `~/.claude/plans/` by default. Widen it
+for your repo, but keep the patterns tight: unlike every other rule set, these
+*weaken* the policy, and a pattern like `.*` silently turns the restriction off.
+
+Read this alongside [Honest limits](#honest-limits) — it covers writes the agent
+declares through a write tool, which is not every write it can make.
+
 ---
 
 ## Honest limits
@@ -214,6 +239,13 @@ clear-eyed about what it does and doesn't do:
   tier's `--network none`. Likewise, only the agent's *declared* `WebFetch`/MCP
   tool calls are seen; a raw socket opened inside a `Bash` command is the shell
   guard's job, and true network containment belongs to Docker mode.
+- **`restrict_writes_to_root` covers declared write tools**, not every write.
+  It sees a write only when the agent hands over a destination path — Claude's
+  `Write`/`Edit`/`NotebookEdit` and the equivalents. A redirect inside a `Bash`
+  command (`echo x > ~/.bashrc`) is judged as shell text by the exec rules, and
+  Codex's `apply_patch` carries no destination path at all, so neither reaches
+  the check. Both are tracked as `GAP` cases in `redteam/cases.json`. For a real
+  filesystem boundary, use `--backend=docker`.
 
 Bottom line: `zta` stops the expensive accidents and most bad behavior. Pair it
 with Docker mode and good repo hygiene for anything you don't fully trust.

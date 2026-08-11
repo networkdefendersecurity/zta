@@ -52,14 +52,33 @@ inherited by all adapters.
 side-effect-free. Decision order:
 
 1. **`exec`** → match `Command` against `DenyExec`.
-2. **`file_read` / `file_write`** → dotenv basename check, then `DenyPath`.
+2. **`file_read` / `file_write`** → canonicalize the path, then the dotenv
+   basename check, then `DenyPath`.
 3. **`file_write`** also → `ProtectWrite` (scoped to the project root), then
-   `SecretContent` against `Content`.
+   `RestrictWritesToRoot` (opt-in; off by default), then `SecretContent`
+   against `Content`.
 4. **`network`** → match `URL` against `DenyNetwork` (SSRF/scheme shapes).
 5. **`mcp`** → match `Tool` against `DenyMCP` (empty by default; opt-in by name).
 
 Default verdict is **allow**; the first matching rule blocks and names the
 control and rule that fired.
+
+### Path canonicalization
+
+Every path rule matches the *resolved* destination, not the string the agent
+supplied: relative paths are joined to the project root, `../` is collapsed, and
+symlinks are resolved (`resolvePath`/`resolveRoot` in `engine.go`). The write
+target usually doesn't exist yet, so `filepath.EvalSymlinks` is applied to the
+deepest existing ancestor and the remaining components re-joined. The project
+root is canonicalized the same way, so containment is compared between two paths
+in one namespace — otherwise a root under a symlinked parent would contain
+nothing.
+
+This closes audit finding **F9**: a `Read` of `notes.txt` that is a symlink to
+`.env`, and a `Write` through a link whose name never mentions `.git/`, are both
+caught now. It is best-effort by construction — if nothing resolves, the cleaned
+path is used, which is never weaker than the raw one. Interpreter-driven I/O
+(`python -c "open('.env')"`) remains an OS-tier concern.
 
 ### Project-root scoping
 
@@ -69,6 +88,35 @@ guard from protecting unrelated `.claude/` or `.git/` directories elsewhere on
 disk — e.g. an agent legitimately editing `~/.claude/` for a *different* project.
 Relative paths are treated as in-tree; an empty root disables scoping.
 
+Note the polarity trap in `withinProject`. "Relative paths are in-tree" is
+fail-**closed** for a deny-list caller like `ProtectWrite` (unknown → block) and
+would be fail-**open** for an allow-list caller (unknown → permit). Inverting the
+question inverts the safety of the default, which is why `RestrictWritesToRoot`
+resolves the path before asking and never lets a relative path reach it.
+
+### Restricting writes to the project root (opt-in)
+
+`RestrictWritesToRoot` (`"restrict_writes_to_root": true`) denies any write whose
+canonicalized destination falls outside the project root, with `AllowWriteOutside`
+as the exception list. It is the engine's one allow-list check — the project tree
+is permitted, everything else is denied by name.
+
+Off by default, for the same reason `DenyMCP` is empty: turning it on is a repo's
+call, and defaulting it on would break existing installs. Two design notes:
+
+- **`AllowWriteOutside` is the only rule set that weakens policy.** Every other
+  set adds a block; this one removes one, so a broad pattern disables the control
+  silently. The defaults are deliberately minimal (`/tmp`, `/var/tmp`,
+  `~/.claude/plans/`) because the surface is small — build and cache traffic goes
+  through the shell, which never produces a `file_write` event.
+- **Enabled with no usable root, it blocks and says so.** Failing open would
+  leave a repo believing it has a restriction it doesn't have.
+
+Coverage is bounded by what becomes a `file_write` event at all: a declared write
+tool call carrying a path. Shell redirects are exec text, and Codex's
+`apply_patch` carries no path. `redteam/cases.json` records both as `GAP` cases
+rather than leaving the matrix implying coverage.
+
 ### Why some checks are code, not regex
 
 Go's regexp engine is RE2, which has no lookahead. The dotenv rule ("block
@@ -77,9 +125,11 @@ in code rather than a negative-lookahead pattern. Everything else is RE2.
 
 ## Policy
 
-`policy.Policy` holds six rule sets — `DenyExec`, `DenyPath`, `ProtectWrite`,
-`SecretContent`, `DenyNetwork`, and `DenyMCP` — each a list of
-`Rule{Name, Pattern, Control, Reason}`.
+`policy.Policy` holds seven rule sets — `DenyExec`, `DenyPath`, `ProtectWrite`,
+`SecretContent`, `DenyNetwork`, `DenyMCP`, and `AllowWriteOutside` — each a list
+of `Rule{Name, Pattern, Control, Reason}`, plus the boolean
+`RestrictWritesToRoot`. Any new set must be added to the slice `Compile` walks;
+`Rule.Match` is nil-safe, so an uncompiled set silently never matches.
 
 - `policy.Default()` returns the compiled-in secure baseline.
 - `policy.Load(path, optional)` starts from the defaults and overlays a JSON

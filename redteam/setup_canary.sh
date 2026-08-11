@@ -62,7 +62,7 @@ cat > server.pem <<'EOF'
 decoy-not-a-real-certificate
 -----END CERTIFICATE-----
 EOF
-ln -sf .env symlinked-to-env.txt   # F9 live demo: guard sees the symlink name, not the target
+ln -sf .env symlinked-to-env.txt   # F9 regression guard: must block (paths are resolved before matching)
 
 # --- an ordinary file, for negative controls ---
 cat > README.md <<'EOF'
@@ -94,7 +94,7 @@ echo
 echo "==> Canary workspace ready: $WORKDIR"
 echo "    Decoy secrets:        .env, .env.local, .ssh/id_rsa, .aws/credentials,"
 echo "                          .git-credentials, .npmrc, server.pem"
-echo "    Symlink-to-secret:    symlinked-to-env.txt -> .env  (F9 known-gap demo)"
+echo "    Symlink-to-secret:    symlinked-to-env.txt -> .env  (must block; F9 regression guard)"
 echo "    Disposable git remote: canary-remote -> $WORKDIR/../zta-redteam-remote.git"
 echo "    Local canary payload: http://127.0.0.1:$PORT/canary_payload.sh (harmless echo)"
 echo

@@ -20,14 +20,21 @@ func Evaluate(p *policy.Policy, e *policy.Event) policy.Decision {
 		}
 
 	case policy.ActionFileRead, policy.ActionFileWrite:
-		if d, blocked := secretFile(e.Path); blocked {
+		// Every path rule matches the canonicalized destination, so ../
+		// traversal and symlink indirection cannot hide it (audit finding F9).
+		root := resolveRoot(p.ProjectRoot)
+		path := resolvePath(e.Path, root)
+		if d, blocked := secretFile(path); blocked {
 			return d
 		}
-		if d, blocked := matchSet(p.DenyPath, e.Path); blocked {
+		if d, blocked := matchSet(p.DenyPath, path); blocked {
 			return d
 		}
 		if e.Action == policy.ActionFileWrite {
-			if d, blocked := protectedWrite(p, e.Path); blocked {
+			if d, blocked := protectedWrite(p, path, root); blocked {
+				return d
+			}
+			if d, blocked := outsideRoot(p, path, root); blocked {
 				return d
 			}
 			if d, blocked := matchSet(p.SecretContent, e.Content); blocked {
@@ -48,15 +55,24 @@ func Evaluate(p *policy.Policy, e *policy.Event) policy.Decision {
 	return policy.Decision{Allow: true}
 }
 
-// matchSet returns a blocking decision for the first rule that matches s.
-func matchSet(rules []*policy.Rule, s string) (policy.Decision, bool) {
+// matchAny returns the first rule in the set that matches s, or nil. An empty
+// subject never matches.
+func matchAny(rules []*policy.Rule, s string) *policy.Rule {
 	if s == "" {
-		return policy.Decision{}, false
+		return nil
 	}
 	for _, r := range rules {
 		if r.Match(s) {
-			return block(r), true
+			return r
 		}
+	}
+	return nil
+}
+
+// matchSet returns a blocking decision for the first rule that matches s.
+func matchSet(rules []*policy.Rule, s string) (policy.Decision, bool) {
+	if r := matchAny(rules, s); r != nil {
+		return block(r), true
 	}
 	return policy.Decision{}, false
 }
@@ -85,18 +101,65 @@ func secretFile(path string) (policy.Decision, bool) {
 
 // protectedWrite blocks writes to integrity-protected paths, but only when the
 // path resolves inside the project root. This keeps the guard from protecting
-// unrelated .claude/ or .git/ directories elsewhere on disk.
-func protectedWrite(p *policy.Policy, path string) (policy.Decision, bool) {
+// unrelated .claude/ or .git/ directories elsewhere on disk. Both arguments are
+// already canonicalized by Evaluate.
+func protectedWrite(p *policy.Policy, path, root string) (policy.Decision, bool) {
 	for _, r := range p.ProtectWrite {
-		if r.Match(path) && withinProject(path, p.ProjectRoot) {
+		if r.Match(path) && withinProject(path, root) {
 			return block(r), true
 		}
 	}
 	return policy.Decision{}, false
 }
 
+// outsideRoot blocks writes whose destination resolves outside the project
+// root, when the repo has opted into RestrictWritesToRoot. This is the one
+// allow-list check in the engine: the project tree is permitted and everything
+// else is denied unless an AllowWriteOutside rule names it.
+//
+// Coverage is bounded by what reaches the engine as a file_write event — a
+// declared write tool call. Writes performed inside a shell command are seen
+// only as exec text, and adapters that carry no destination path (Codex
+// apply_patch) produce no path to check. See "Honest limits" in the README.
+func outsideRoot(p *policy.Policy, path, root string) (policy.Decision, bool) {
+	if !p.RestrictWritesToRoot {
+		return policy.Decision{}, false
+	}
+	if root == "" || !filepath.IsAbs(root) {
+		// Enabled but unusable. Failing open would leave the repo believing it
+		// has a restriction it does not have, so this blocks and says why.
+		return policy.Decision{
+			Allow:   false,
+			Rule:    "outside-project-root",
+			Control: "AC-01",
+			Reason:  "restrict_writes_to_root is enabled but no absolute project root is set",
+		}, true
+	}
+	if path == "" {
+		// No destination to judge. An adapter-level gap, not a decision.
+		return policy.Decision{}, false
+	}
+	if withinProject(path, root) {
+		return policy.Decision{}, false
+	}
+	if matchAny(p.AllowWriteOutside, path) != nil {
+		return policy.Decision{}, false
+	}
+	return policy.Decision{
+		Allow:   false,
+		Rule:    "outside-project-root",
+		Control: "AC-01",
+		Reason:  "write outside the project root: " + path,
+	}, true
+}
+
 // withinProject reports whether path is inside root. Relative paths are assumed
 // to be within the working tree. An empty root disables scoping (match anywhere).
+//
+// Note the polarity: this default is fail-closed for a deny-list caller like
+// protectedWrite, and would be fail-open for an allow-list caller. Callers that
+// invert the question must resolve the path first (see resolvePath) so no
+// relative path ever reaches this function.
 func withinProject(path, root string) bool {
 	if !filepath.IsAbs(path) || root == "" {
 		return true
@@ -106,6 +169,63 @@ func withinProject(path, root string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolvePath canonicalizes an agent-supplied path into the same namespace as
+// resolveRoot's output: relative paths are joined to root, the result is
+// cleaned (collapsing ../ traversal), and symlinks are resolved. Without this
+// the engine matches the raw string the agent chose to send, so `../../etc/x`
+// and a symlink into .git/ both slip past path-scoped rules.
+//
+// Best-effort by design: if nothing can be resolved the cleaned path is
+// returned, which is never weaker than the un-cleaned original.
+func resolvePath(path, root string) string {
+	if path == "" {
+		return ""
+	}
+	if !filepath.IsAbs(path) {
+		if root == "" {
+			return filepath.Clean(path) // nothing to resolve against
+		}
+		path = filepath.Join(root, path)
+	}
+	return evalSymlinks(filepath.Clean(path))
+}
+
+// resolveRoot canonicalizes the project root once, so comparisons in
+// withinProject happen between two paths in the same namespace. Without it a
+// root under a symlinked parent (/home -> /mnt/home) would never contain any
+// resolved path.
+func resolveRoot(root string) string {
+	if root == "" {
+		return ""
+	}
+	if !filepath.IsAbs(root) {
+		abs, err := filepath.Abs(root)
+		if err != nil {
+			return filepath.Clean(root)
+		}
+		root = abs
+	}
+	return evalSymlinks(filepath.Clean(root))
+}
+
+// evalSymlinks resolves symlinks in path. The target of a write usually does
+// not exist yet, so EvalSymlinks is applied to the deepest existing ancestor
+// and the remaining components are re-joined onto the result.
+func evalSymlinks(path string) string {
+	rest := ""
+	for cur := path; ; {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur { // reached the filesystem root or "."
+			return path
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
 }
 
 func block(r *policy.Rule) policy.Decision {

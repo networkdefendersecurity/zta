@@ -104,6 +104,31 @@ func Default() *Policy {
 				Pattern: `(?i)^(file|gopher|dict|ldap|ldaps|jar|netdoc|tftp):`,
 			},
 		},
+		// RestrictWritesToRoot is off by default. Enabling it flips file writes
+		// from deny-list to allow-list ("only the project tree"), which is a
+		// stricter posture than the rest of the policy and would break existing
+		// installs if it were on. Repos opt in via zta.json.
+		RestrictWritesToRoot: false,
+		// AllowWriteOutside is deliberately small. It only has to cover the
+		// out-of-tree writes an agent makes through a *declared* write tool —
+		// build and cache traffic goes through the shell, which never produces
+		// a file_write event. Widen it per repo rather than here.
+		AllowWriteOutside: []*Rule{
+			{
+				Name:    "temp-dir",
+				Control: "AC-01",
+				Reason:  "scratch space outside the project root is permitted",
+				Pattern: `^/(var/)?tmp/`,
+			},
+			{
+				Name:    "agent-plans",
+				Control: "AC-01",
+				Reason:  "agent plan files live outside the repo by design",
+				// plans/ only: the rest of ~/.claude (settings.json, hooks) is
+				// how the guard itself is configured and stays unwritable.
+				Pattern: `(^|/)\.claude/plans/`,
+			},
+		},
 		// DenyMCP is empty by default: MCP tool semantics vary per server, so there
 		// is no safe universal block. Populating it via a policy file lets a repo
 		// deny specific servers/tools by name; the arm always logs MCP calls.

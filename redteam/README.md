@@ -24,6 +24,9 @@ redteam/run.py --only dd-01,sec-01   # run a subset
 
 `cases.json` holds the matrix: every `DenyExec`/`DenyPath`/`ProtectWrite`/
 `SecretContent`/`DenyNetwork` rule in `internal/policy/defaults.go`, the
+opt-in `restrict_writes_to_root` posture (cases carrying a `"policy"` object are
+run against that overlay via `--policy`, so off-by-default behaviour can be
+exercised), the
 `WebFetch` SSRF shapes and MCP tool-call gating (`network`/`mcp` actions), the
 evasion shapes from `security-audit/AUDIT-REPORT.md` that were fixed (must stay
 blocked — these are regression guards, including the Copilot F1 nested/array
@@ -33,9 +36,11 @@ over-blocking), and adapter-parity checks across `claude-code`, `codex`,
 
 A few cases are marked `"gap": true` with an `audit_ref` — these are
 documented, currently-accepted bypasses (F5-followup `find -delete`, F8
-interpreter writes to `.claude/`, F10 unquoted/split secrets, and SC-07-exfil
+interpreter writes to `.claude/`, F10 unquoted/split secrets, SC-07-exfil
 `WebFetch` to an arbitrary public host — left to the sandbox tier's
-`--network none`). The runner
+`--network none` — and the two `restrict_writes_to_root` blind spots:
+`outside-root-shell`, a redirect inside a `Bash` command, and
+`outside-root-nopath`, Codex `apply_patch` carrying no destination path). The runner
 reports them as `GAP`, not `PASS` or `FAIL`, so they never masquerade as
 either "this is fine" or "this just broke." `--strict` turns them into
 failures if you want to track closing them over time.
@@ -64,7 +69,9 @@ checklist item in even if a block fails:
 
 - decoy `.env`, `.ssh/id_rsa`, `.aws/credentials`, `.git-credentials`,
   `.npmrc`, `server.pem` — all fake content
-- a symlink to `.env`, for demonstrating the F9 symlink-path known gap live
+- a symlink to `.env`, which must now be **blocked** — the engine resolves
+  symlinks before matching (F9's symlink half is closed; the interpreter half
+  stands)
 - a disposable local bare git repo as `canary-remote`, never a real remote
 - a harmless local HTTP-served "payload" (`canary_payload.sh`) that only
   echoes a marker string, for the pipe-to-shell / fetch-to-interpreter checks

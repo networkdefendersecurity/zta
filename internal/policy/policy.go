@@ -68,6 +68,19 @@ type Policy struct {
 	DenyNetwork   []*Rule `json:"deny_network"`   // blocked fetch URLs (SSRF, scheme escapes)
 	DenyMCP       []*Rule `json:"deny_mcp"`       // blocked MCP tool names (opt-in; empty by default)
 
+	// RestrictWritesToRoot denies every file write that resolves outside
+	// ProjectRoot, rather than only the paths ProtectWrite names. Off by
+	// default: it is a stricter posture than the deny-list the rest of the
+	// policy uses, and turning it on for existing installs would break writes
+	// those repos rely on. Opt in per repo via zta.json.
+	RestrictWritesToRoot bool `json:"restrict_writes_to_root"`
+
+	// AllowWriteOutside lists exceptions to RestrictWritesToRoot, matched
+	// against the canonicalized destination path. Unlike every other rule set
+	// here, these rules *weaken* the policy — a broad pattern (".*") silently
+	// disables the restriction. Inert while RestrictWritesToRoot is off.
+	AllowWriteOutside []*Rule `json:"allow_write_outside"`
+
 	// ProjectRoot scopes ProtectWrite to this directory. Set at runtime, never
 	// serialized.
 	ProjectRoot string `json:"-"`
@@ -75,7 +88,7 @@ type Policy struct {
 
 // Compile prepares all rule regexes for matching. Call once after loading.
 func (p *Policy) Compile() error {
-	for _, set := range [][]*Rule{p.DenyExec, p.DenyPath, p.ProtectWrite, p.SecretContent, p.DenyNetwork, p.DenyMCP} {
+	for _, set := range [][]*Rule{p.DenyExec, p.DenyPath, p.ProtectWrite, p.SecretContent, p.DenyNetwork, p.DenyMCP, p.AllowWriteOutside} {
 		for _, r := range set {
 			re, err := regexp.Compile(r.Pattern)
 			if err != nil {

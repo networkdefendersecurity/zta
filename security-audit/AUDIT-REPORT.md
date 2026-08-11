@@ -348,6 +348,16 @@ case is worth an explicit doc mention.
 path (`filepath.EvalSymlinks`) before matching, so a symlink to a credential file is
 caught. Interpreter reads remain an OS-tier concern.
 
+**Update (2026-08-05) — symlink half fixed.** `engine.Evaluate` now canonicalizes
+every file path before matching (`resolvePath`/`resolveRoot` in `engine.go`):
+relative paths are joined to the project root, `../` is collapsed, and symlinks
+are resolved against the deepest existing ancestor. The confirmed case (`Read` of
+a symlink to `.env`) blocks, as does a write through a link into `.git/`;
+`TestSymlinkToSecretFile` and `TestProtectWriteResolvesSymlinks` are the
+regression guards, and `redteam/AGENT_PROMPT.md` item 21 now expects a block.
+The interpreter half (`python3 -c "open('.env')"`) is unchanged and remains an
+OS-tier concern.
+
 ---
 
 ### F10 — Secret-content scan: unquoted, split, and encoded secrets pass (Low, bypass — Known)

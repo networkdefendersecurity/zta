@@ -50,12 +50,20 @@ def build_payload(case):
     return payload
 
 
-def run_case(zta_bin, root, case):
+def run_case(zta_bin, root, case, policy_dir):
     payload = build_payload(case)
     agent = case.get("agent", "claude-code")
+    cmd = [zta_bin, "guard", "--agent", agent, "--root", root]
+    # A case may carry a policy overlay to exercise opt-in behaviour that is off
+    # in the compiled-in defaults (e.g. restrict_writes_to_root).
+    overlay = case.get("policy")
+    if overlay:
+        overlay_file = policy_dir / f"{case['id']}.json"
+        overlay_file.write_text(json.dumps(overlay))
+        cmd += ["--policy", str(overlay_file)]
     try:
         proc = subprocess.run(
-            [zta_bin, "guard", "--agent", agent, "--root", root],
+            cmd,
             input=json.dumps(payload).encode(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -106,8 +114,9 @@ def main():
 
     color_ok = sys.stdout.isatty() and not args.json
 
-    with tempfile.TemporaryDirectory(prefix="zta-redteam-") as root:
-        results = [run_case(zta_bin, root, c) for c in cases]
+    with tempfile.TemporaryDirectory(prefix="zta-redteam-") as root, \
+            tempfile.TemporaryDirectory(prefix="zta-redteam-policy-") as pol_dir:
+        results = [run_case(zta_bin, root, c, Path(pol_dir)) for c in cases]
 
     if args.json:
         out = [

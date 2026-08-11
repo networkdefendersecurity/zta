@@ -8,9 +8,18 @@ per-agent). This document explains the pieces and how to extend them.
 
 1. **Agent-agnostic core.** All policy logic operates on a normalized event. No
    agent-specific knowledge leaks into the engine.
-2. **Zero dependencies.** The binary uses only the Go standard library. Secure
-   defaults are compiled in, so the tool is correct with no config file and the
-   build is trivially reproducible — fitting for a supply-chain-conscious tool.
+2. **Minimal dependencies.** The binary links one third-party module,
+   `mvdan.cc/sh/v3` (three packages: `syntax`, `expand`, `internal`). Nothing
+   else. Secure defaults are compiled in, so the tool is correct with no config
+   file, and the build stays a single static binary with no cgo.
+
+   This principle read "zero dependencies" until the shell parser landed. The
+   trade was deliberate. A regex cannot tell a command from a quoted string, so
+   the guard both missed real attacks and blocked ordinary work. See
+   [Structural command analysis](#structural-command-analysis). The parser is
+   pinned by version and hash in `go.mod` and `go.sum`. Its transitive
+   requirements are test-only and never link into the binary. Verify with
+   `go list -deps ./cmd/zta`.
 3. **Fail closed.** Anything the guard cannot parse or evaluate is *blocked*, not
    allowed.
 4. **Honest assurance tiers.** Where an agent has no enforceable hook, that is
@@ -22,6 +31,7 @@ per-agent). This document explains the pieces and how to extend them.
 cmd/zta                 CLI entrypoint and command dispatch
 internal/policy         Event/Decision model, Rule, Policy, embedded defaults, loader
 internal/engine         Evaluate(policy, event) -> decision  (the heart)
+internal/shellast       shell command -> []Invocation  (structural normalizer)
 internal/adapter        Adapter interface + registry
 internal/adapter/...    one package per supported agent (e.g. claudecode)
 ```
@@ -171,6 +181,69 @@ Two related traps caused real defects in this repo:
   inside longer words. `dd` matches inside `add`. A bare `\.\.` matches inside
   ordinary filenames such as `file..txt`. Bind these patterns to word edges or
   to path-component edges.
+
+## Structural command analysis
+
+`internal/shellast` parses a shell command and returns the list of commands the
+shell will actually run. It exists because the two defect classes above are not
+independent bugs. Both come from matching text instead of structure.
+
+A regex has no concept of a command name, a flag, or an operand. It cannot tell
+code from data, so it matches inside a quoted commit message. It cannot see into
+`sh -c` or `$( )`, so it misses wrapped commands. Each new pattern trades a
+bypass for a false positive, or the reverse. `Parse` answers a different
+question: what argv does this text produce?
+
+```
+"sudo sh -c 'rm -rf /'"  ->  [top]           sudo sh -c rm -rf /
+                             [sudo-wrapped]  sh -c rm -rf /
+                             [interpreter-c] rm -rf /
+```
+
+Three properties carry the safety of the package:
+
+**Unresolved is the zero value.** A word that depends on a variable, a command
+substitution, or a glob cannot be proven, and `Resolution` says so. Making
+`Unresolved` zero means a field nobody set stays unsafe. If `Resolved` were
+zero, every forgotten field would claim to be a proven empty string.
+
+**Poison, never drop.** Word rendering runs two passes. The first pass scans the
+parse tree and poisons on any expansion. The second pass calls
+`expand.Fields` only on what survived, purely to unescape and to decode `$'...'`
+quoting. The order matters. Calling the expander first fails open, because it
+renders `"$HOME"` against an empty environment as the empty string and reports
+no error. That turns "cannot prove this path" into "this path is harmless".
+`sentinelEnv` backs the structural pass at run time: any variable lookup other
+than `IFS` or `PWD` means an expansion escaped pass 1, and the word is
+discarded.
+
+The same rule applies to statements. `command()` is a closed type switch over a
+third-party AST, and a node kind it does not name would contribute nothing.
+"No invocation" reads downstream as "nothing to check", which is a silent allow.
+So `sweep()` walks the tree a second time and emits a poisoned entry for every
+`CallExpr` the structured pass never visited. A gap in the switch degrades to
+"cannot prove" instead of vanishing.
+
+**Some commands are not wrappers.** `sudo`, `env`, and `timeout` run the command
+in their trailing arguments, so that command is analyzed in their place.
+`xargs`, `script`, and `parallel` look similar and are not: they build argv from
+stdin, so the dangerous operand is absent from the command text. Unwrapping
+`echo / | xargs rm -rf` would produce a tidy `rm -rf` with no operand, which
+reads as harmless. These are poisoned instead.
+
+Resource caps bound the work. Input size, recursion depth, and invocation count
+each fail closed by setting `Truncated`, which callers must read as "unknown".
+A parse error is returned as an error, never as an empty result: an attacker can
+append text that the real shell tolerates and the parser rejects.
+
+### Current status: observation only
+
+The normalizer changes no verdict yet. `auditlog` records its output in a
+`shell` field beside the decision the regex rules produced. That field reports
+each invocation, the reasons any word stayed unresolved, and any parse error.
+Those rates are what decide whether the structural view can drive decisions: a
+command it cannot resolve is one a structural engine would have to ask about,
+and a prompt nobody reads is not a control.
 
 ## Policy
 

@@ -30,6 +30,10 @@ type Record struct {
 	Control  string `json:"control,omitempty"`
 	Rule     string `json:"rule,omitempty"`
 	PID      int    `json:"pid"`
+
+	// Shell is the structural view of an exec command. It is observational
+	// only and never affects Decision. See ShellShadow.
+	Shell *ShellShadow `json:"shell,omitempty"`
 }
 
 // Log appends a record for ev/d under the project root. Set ZTA_LOG to a file
@@ -52,6 +56,9 @@ func Log(root string, ev *policy.Event, d policy.Decision) {
 		Control:  d.Control,
 		Rule:     d.Rule,
 		PID:      os.Getpid(),
+	}
+	if ev.Action == policy.ActionExec {
+		rec.Shell = shellShadow(ev.Command)
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {

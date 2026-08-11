@@ -134,6 +134,7 @@ func cmdGuard(args []string) {
 		os.Exit(2)
 	}
 	pol.ProjectRoot = *root
+	pol.PolicyPath = absPath(*policyFile)
 
 	ev, err := a.Parse(os.Stdin)
 	if err == adapter.ErrPassthrough {

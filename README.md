@@ -182,7 +182,7 @@ The defaults already cover the common dangers — no config needed:
 | Destructive deletes & remote code | `rm -rf /`, `curl … \| bash` |
 | Credential access | reading `.env`, SSH keys, `.aws/credentials` |
 | Secrets in code | committing API keys, tokens, private keys |
-| Tampering | writing to `.claude/`, `.zta/`, `.git/` |
+| Tampering | writing to `.claude/`, `.zta/`, `.git/`, or the active `--policy` file itself |
 | Web-fetch SSRF | fetching `169.254.169.254` (cloud metadata), `localhost`/private IPs, `file://` URLs |
 | MCP tool calls | **every call, until you allow-list a server** (see below) |
 
@@ -205,8 +205,10 @@ so `zta` blocks all of them until you name the ones you trust with an
 allow broadly (e.g. allow `^mcp__github__` but deny the delete-repo tool).
 
 To add your own rules, create a `zta.json` (start one with `zta init --policy`) and
-pass it with `--policy`. Each rule is just a name + a regex. For example, to block
-`terraform apply`:
+pass it with `--policy`. Once wired in, that file is itself write-protected — the
+agent can't edit it to loosen its own rules, since the guard blocks a write to
+the same path it was launched with. Each rule is just a name + a regex. For
+example, to block `terraform apply`:
 
 ```json
 { "deny_exec": [

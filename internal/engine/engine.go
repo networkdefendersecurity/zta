@@ -34,6 +34,9 @@ func Evaluate(p *policy.Policy, e *policy.Event) policy.Decision {
 			if d, blocked := protectedWrite(p, path, root); blocked {
 				return d
 			}
+			if d, blocked := policyFileTamper(p, path); blocked {
+				return d
+			}
 			if d, blocked := outsideRoot(p, path, root); blocked {
 				return d
 			}
@@ -113,6 +116,32 @@ func protectedWrite(p *policy.Policy, path, root string) (policy.Decision, bool)
 		}
 	}
 	return policy.Decision{}, false
+}
+
+// policyFileTamper blocks writes to the JSON policy file currently in effect
+// (PolicyPath, set from --policy/ZTA_POLICY). Without this, an agent could
+// edit the very file that defines what it is allowed to do — e.g. adding
+// itself to AllowMCP — and have the change take effect on its next tool call,
+// since the guard reloads the policy fresh on every invocation; nothing
+// caches the file it was launched with. Unlike protectedWrite, this check is
+// not scoped to the project root: the policy file is the trust anchor no
+// matter where it lives, and ProtectWrite's `.claude/`/`.zta/` patterns only
+// catch it when it happens to sit in one of those directories — a bare
+// `zta.json` at the project root, the common case `zta init --policy`
+// scaffolds, does not match either pattern.
+func policyFileTamper(p *policy.Policy, path string) (policy.Decision, bool) {
+	if p.PolicyPath == "" || path == "" {
+		return policy.Decision{}, false
+	}
+	if path != resolveRoot(p.PolicyPath) {
+		return policy.Decision{}, false
+	}
+	return policy.Decision{
+		Allow:   false,
+		Rule:    "policy-file-integrity",
+		Control: "IR-01",
+		Reason:  "the active policy file is integrity-protected; changes go through human review: " + path,
+	}, true
 }
 
 // outsideRoot blocks writes whose destination resolves outside the project

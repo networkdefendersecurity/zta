@@ -100,6 +100,11 @@ func Shim(name string, args []string) int {
 		return blockCode
 	}
 	pol.ProjectRoot = os.Getenv("ZTA_PROJECT_DIR")
+	if policyFile := os.Getenv("ZTA_POLICY"); policyFile != "" {
+		if abs, err := filepath.Abs(policyFile); err == nil {
+			pol.PolicyPath = abs
+		}
+	}
 
 	ev := invocationEvent(name, args)
 	ev.Session = os.Getenv("ZTA_SESSION")

@@ -336,3 +336,39 @@ func TestDenyMCPCarveOut(t *testing.T) {
 		t.Error("mcp__github__create_issue should still pass")
 	}
 }
+
+// TestPolicyFileTamper verifies an agent cannot rewrite the JSON policy file
+// it is currently being evaluated against — e.g. adding itself to AllowMCP —
+// and have that change take effect on a later call. zta.json at the project
+// root matches neither ProtectWrite pattern (.claude/, .zta/), so this needs
+// its own check keyed off PolicyPath rather than a name/path regex.
+func TestPolicyFileTamper(t *testing.T) {
+	root := t.TempDir()
+	policyPath := filepath.Join(root, "zta.json")
+	if err := os.WriteFile(policyPath, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := mustPolicy(t, root)
+	p.PolicyPath = policyPath
+
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: policyPath, Content: `{"allow_mcp":[{"pattern":".*"}]}`}); d.Allow {
+		t.Error("write to the active policy file should be blocked, regardless of ProtectWrite")
+	}
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: "zta.json", Content: "{}"}); d.Allow {
+		t.Error("write to the active policy file by its relative path should also be blocked")
+	}
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(root, "other.json"), Content: "{}"}); !d.Allow {
+		t.Error("writes to an unrelated file should still pass")
+	}
+}
+
+// TestPolicyFileTamperInert verifies the check is a no-op when running on
+// compiled-in defaults (no --policy file was ever loaded).
+func TestPolicyFileTamperInert(t *testing.T) {
+	root := t.TempDir()
+	p := mustPolicy(t, root)
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(root, "zta.json"), Content: "{}"}); !d.Allow {
+		t.Error("with PolicyPath unset, a write to a file named zta.json should pass on its own merits")
+	}
+}

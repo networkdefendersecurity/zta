@@ -90,6 +90,16 @@ type Policy struct {
 	// ProjectRoot scopes ProtectWrite to this directory. Set at runtime, never
 	// serialized.
 	ProjectRoot string `json:"-"`
+
+	// PolicyPath is the absolute path of the JSON policy file currently in
+	// effect (the file --policy/ZTA_POLICY pointed Load at), or "" when
+	// running on compiled-in defaults. Set at runtime, never serialized. The
+	// engine uses it to protect the file a repo is trusting from being
+	// rewritten by the very agent it constrains — e.g. an agent editing its
+	// own AllowMCP to grant itself an MCP server. Unlike ProjectRoot, it is
+	// not scoped to any directory: the active policy file is the trust
+	// anchor no matter where it lives.
+	PolicyPath string `json:"-"`
 }
 
 // Compile prepares all rule regexes for matching. Call once after loading.

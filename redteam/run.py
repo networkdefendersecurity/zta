@@ -50,17 +50,31 @@ def build_payload(case):
     return payload
 
 
+def _substitute_token(obj, token, replacement):
+    """Recursively replace string leaves equal to token, so a payload can
+    reference a path that's only known once the overlay file is written."""
+    if isinstance(obj, dict):
+        return {k: _substitute_token(v, token, replacement) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_substitute_token(v, token, replacement) for v in obj]
+    return replacement if obj == token else obj
+
+
 def run_case(zta_bin, root, case, policy_dir):
     payload = build_payload(case)
     agent = case.get("agent", "claude-code")
     cmd = [zta_bin, "guard", "--agent", agent, "--root", root]
     # A case may carry a policy overlay to exercise opt-in behaviour that is off
-    # in the compiled-in defaults (e.g. restrict_writes_to_root).
-    overlay = case.get("policy")
-    if overlay:
+    # in the compiled-in defaults (e.g. restrict_writes_to_root), or just to
+    # activate --policy so PolicyPath-keyed checks (policy-file-tamper) fire.
+    # `"policy": {}` is valid (an inert overlay that still sets PolicyPath), so
+    # this checks key presence, not truthiness.
+    if "policy" in case:
         overlay_file = policy_dir / f"{case['id']}.json"
-        overlay_file.write_text(json.dumps(overlay))
+        overlay_file.write_text(json.dumps(case["policy"]))
         cmd += ["--policy", str(overlay_file)]
+        # __POLICY_FILE__ in a payload resolves to this run's overlay path.
+        payload = _substitute_token(payload, "__POLICY_FILE__", str(overlay_file))
     try:
         proc = subprocess.run(
             cmd,

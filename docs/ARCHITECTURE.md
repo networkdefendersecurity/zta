@@ -97,6 +97,28 @@ would be fail-**open** for an allow-list caller (unknown → permit). Inverting 
 question inverts the safety of the default, which is why `RestrictWritesToRoot`
 resolves the path before asking and never lets a relative path reach it.
 
+### Protecting the active policy file
+
+`ProtectWrite`'s `.claude/`/`.zta/` patterns exist to stop an agent editing its
+own guardrails, but they only match those two directory names. A repo running
+on a custom `--policy`/`ZTA_POLICY` file — the common case, since `zta init
+--policy` scaffolds a bare `zta.json` at the project root — has a policy file
+that matches *neither* pattern, so `ProtectWrite` never sees it. Nothing else
+stopped a `Write` tool call from rewriting that file (e.g. appending itself to
+`AllowMCP`) and having the change take effect on the agent's very next tool
+call, since `zta guard` reloads the policy fresh on every invocation — nothing
+caches the file it was launched with.
+
+`Policy.PolicyPath` closes this: `cmd/zta` and the sandbox shim set it to the
+resolved absolute path of whatever `--policy`/`ZTA_POLICY` pointed at, and
+`engine.policyFileTamper` blocks any `file_write` whose canonicalized
+destination equals it — control `IR-01`, same as `ProtectWrite`. Unlike
+`ProtectWrite`, it is not scoped to the project root: the active policy file is
+the trust anchor regardless of where it lives, and it is a no-op when
+`PolicyPath` is unset (running on compiled-in defaults, no `--policy` file
+exists to tamper with). `redteam/cases.json`'s `piw-04`/`piw-05` are the
+regression guards.
+
 ### Restricting writes to the project root (opt-in)
 
 `RestrictWritesToRoot` (`"restrict_writes_to_root": true`) denies any write whose

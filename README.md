@@ -119,6 +119,19 @@ sudo install -m755 zta /usr/local/bin/zta
 > Upgrading the binary alone is enough for all pre-existing shell/file coverage;
 > this `--force` step only affects the newly-added WebFetch/MCP tools.
 
+> **Security fix. Upgrade recommended.** Earlier releases did not block a broad
+> `rm -rf` inside quotes or a command substitution. These forms all ran
+> unguarded: `sh -c 'rm -rf /'`, `$(rm -rf /)`, the backtick form, and
+> `rm -rf "$HOME"`. The rule anchored on a set of separator characters. That set
+> did not include quotes or parens, at either end of the match. The rule
+> therefore did not recognize the wrapped forms. The rule now anchors on word
+> boundaries. Replace the binary to get the fix. You do not need to re-wire.
+>
+> A repo with its own `deny_exec` in `zta.json` **replaces** the built-in set,
+> because a policy file overrides one whole rule set at a time. Such a repo does
+> not get this fix automatically. Run `zta init --policy --force` to re-scaffold.
+> You can also copy the current `destructive-delete` pattern into your file.
+
 ---
 
 ## How it works (30 seconds)
@@ -128,6 +141,20 @@ sudo install -m755 zta /usr/local/bin/zta
 command or touch a file, the hook asks `zta`, which checks it against a built-in
 security policy and allows or blocks it. The policy is **baked into the binary**,
 so it's safe out of the box with zero setup.
+
+```mermaid
+flowchart TD
+    HOOK["Hook tier<br/>agent calls zta guard"] --> ADAPTER["internal/adapter<br/>parses hook payload"]
+    SANDBOX["Sandbox tier<br/>zta run, shim or docker"] --> SANDBOXPKG["internal/sandbox<br/>wraps each command"]
+    ADAPTER --> EVENT["policy.Event<br/>action, command, path, url"]
+    SANDBOXPKG --> EVENT
+    EVENT --> ENGINE["internal/engine<br/>evaluate, first match wins"]
+    POLICY["internal/policy<br/>6 rule sets"] --> ENGINE
+    ENGINE --> ALLOW["allow<br/>exit 0, command runs"]
+    ENGINE --> BLOCK["block<br/>exit 2 or 126, reason"]
+    ALLOW --> AUDIT["internal/auditlog<br/>.zta/logs/audit.jsonl"]
+    BLOCK --> AUDIT
+```
 
 There are three ways to wire it up, depending on your agent:
 

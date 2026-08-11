@@ -11,12 +11,25 @@ func Default() *Policy {
 				Name:    "destructive-delete",
 				Control: "AC-01",
 				Reason:  "destructive recursive delete (rm -rf of a broad path)",
-				// Matches `rm` as a command word — tolerating a path prefix
-				// (/bin/rm) or a shell escape (\rm) so those do not slip the
-				// anchor — followed by at least one recursive/force flag in
-				// either short (-rf, -r) or long (--recursive, --force) form,
-				// then a broad/system target path.
-				Pattern: `(?i)(^|[;&|[:space:]])(\\|[^[:space:];&|]*/)?rm[[:space:]]+(--?[a-z][a-z-]*[[:space:]]+)*(-[a-z]*[rf][a-z]*|--recursive|--force)[[:space:]]+(--?[a-z][a-z-]*[[:space:]]+)*(/|~|\$HOME|\*|/\*|\.\.?)([[:space:]]|/|$)`,
+				// Matches `rm` as a command word. A recursive or force flag must
+				// follow it, in short (-rf, -r) or long (--recursive, --force)
+				// form. A broad target path must follow the flag.
+				//
+				// Both ends use a word anchor (\b). RE2 has no lookbehind, so an
+				// anchor must consume a character. A consuming anchor is only as
+				// good as its character set. The earlier separator class did not
+				// include the quote and paren characters. It therefore missed
+				// `sh -c 'rm -rf /'` and `$(rm -rf /)` at both ends. \b accepts
+				// every character that the earlier anchor accepted, because
+				// start, ;&|, whitespace, \ and / are all non-word characters.
+				//
+				// Only broad paths count as targets. A repo-relative path such
+				// as ./build is not broad. A `..` component escapes the project
+				// tree. Regex cannot do path arithmetic, so any `..` component
+				// counts as an escape. The `..` branch matches at component
+				// edges only. A bare substring match would block ordinary names
+				// such as file..txt.
+				Pattern: `(?i)\brm[[:space:]]+(--?[a-z][a-z-]*[[:space:]]+)*(-[a-z]*[rf][a-z]*|--recursive|--force)[[:space:]]+(--?[a-z][a-z-]*[[:space:]]+)*(['"]?(/|~|\$\{?HOME\}?|\*|/\*)([[:space:]]|/|['"\x60);]|$)|\./?([[:space:]]|['"\x60);]|$)|([^[:space:];&|]*/)?\.\.(/|[[:space:]]|['"\x60);]|$))`,
 			},
 			{
 				Name:    "pipe-to-shell",

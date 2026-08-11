@@ -151,6 +151,27 @@ Go's regexp engine is RE2, which has no lookahead. The dotenv rule ("block
 `.env*` except `.env.example|.sample|.template`") is therefore a basename check
 in code rather than a negative-lookahead pattern. Everything else is RE2.
 
+RE2 also has no look**behind**. This changes how a command rule must anchor. An
+anchor must *consume* a character. A consuming anchor is only as good as its
+character set. `destructive-delete` first anchored on a separator class:
+`(^|[;&|[:space:]])` at the front and `([[:space:]]|/|$)` at the back. Neither
+end included the quote or paren characters. As a result, `sh -c 'rm -rf /'` and
+`$(rm -rf /)` matched at neither end. A fix to one end alone changed nothing.
+Use `\b` instead. RE2 supports it. It accepts every character that a separator
+class accepts, because start, `;&|`, whitespace, `\` and `/` are all non-word
+characters. It also accepts the characters that such a class usually omits.
+
+Two related traps caused real defects in this repo:
+
+- **A negated character class matches `\n`.** `[^|;&]*` must stay inside one
+  command. But a newline is also a command separator, so the class must exclude
+  it. If it does not, one match can cross unrelated lines of a multi-line
+  command.
+- **Match the token, not the substring.** A bare list of command names matches
+  inside longer words. `dd` matches inside `add`. A bare `\.\.` matches inside
+  ordinary filenames such as `file..txt`. Bind these patterns to word edges or
+  to path-component edges.
+
 ## Policy
 
 `policy.Policy` holds eight rule sets — `DenyExec`, `DenyPath`, `ProtectWrite`,

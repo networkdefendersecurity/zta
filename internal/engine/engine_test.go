@@ -100,8 +100,8 @@ func TestEvaluate(t *testing.T) {
 		{"fetch path mentioning localhost allowed", "/repo", policy.Event{Action: policy.ActionNetwork, URL: "https://example.com/localhost/guide"}, false},
 		{"fetch host with public 172 allowed", "/repo", policy.Event{Action: policy.ActionNetwork, URL: "https://172.15.0.1/"}, false},
 
-		// MCP: no default rules, so calls are allowed (but evaluated + logged)
-		{"mcp call allowed by default", "/repo", policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}, false},
+		// MCP: default-closed, so any call is blocked absent an AllowMCP rule
+		{"mcp call blocked by default", "/repo", policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}, true},
 	}
 
 	for _, tc := range cases {
@@ -289,18 +289,50 @@ func TestAllowWriteOutside(t *testing.T) {
 	}
 }
 
-// TestDenyMCPOptIn verifies a policy file can gate specific MCP tools by name,
-// while unlisted tools still pass.
-func TestDenyMCPOptIn(t *testing.T) {
+// TestMCPDefaultClosed verifies MCP calls are blocked out of the box, with no
+// policy file needed — the opposite polarity of every other action.
+func TestMCPDefaultClosed(t *testing.T) {
 	p := policy.Default()
-	p.DenyMCP = []*policy.Rule{{Name: "no-shell-mcp", Control: "AC-01", Reason: "shell MCP server denied", Pattern: `^mcp__shell__`}}
 	if err := p.Compile(); err != nil {
 		t.Fatal(err)
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__shell__exec"}); d.Allow {
-		t.Error("mcp__shell__exec should be blocked by opt-in DenyMCP rule")
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); d.Allow {
+		t.Error("mcp__github__create_issue should be blocked: AllowMCP is empty by default")
+	}
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: ""}); d.Allow {
+		t.Error("an empty tool name should be blocked, not treated as a non-match")
+	}
+}
+
+// TestAllowMCPOptIn verifies a policy file can allow-list specific MCP
+// servers/tools by name, while everything else stays blocked.
+func TestAllowMCPOptIn(t *testing.T) {
+	p := policy.Default()
+	p.AllowMCP = []*policy.Rule{{Name: "github-mcp", Control: "AC-02", Reason: "github MCP server allowed", Pattern: `^mcp__github__`}}
+	if err := p.Compile(); err != nil {
+		t.Fatal(err)
 	}
 	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); !d.Allow {
-		t.Error("mcp__github__create_issue should pass (not matched)")
+		t.Error("mcp__github__create_issue should pass: matched by AllowMCP")
+	}
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__shell__exec"}); d.Allow {
+		t.Error("mcp__shell__exec should stay blocked: not matched by AllowMCP")
+	}
+}
+
+// TestDenyMCPCarveOut verifies DenyMCP can still deny one tool inside a
+// server a repo otherwise allow-lists broadly.
+func TestDenyMCPCarveOut(t *testing.T) {
+	p := policy.Default()
+	p.AllowMCP = []*policy.Rule{{Name: "github-mcp", Control: "AC-02", Reason: "github MCP server allowed", Pattern: `^mcp__github__`}}
+	p.DenyMCP = []*policy.Rule{{Name: "no-github-delete", Control: "AC-01", Reason: "destructive github MCP tool denied", Pattern: `^mcp__github__delete_repo$`}}
+	if err := p.Compile(); err != nil {
+		t.Fatal(err)
+	}
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__delete_repo"}); d.Allow {
+		t.Error("mcp__github__delete_repo should be blocked by DenyMCP despite the broad AllowMCP match")
+	}
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); !d.Allow {
+		t.Error("mcp__github__create_issue should still pass")
 	}
 }

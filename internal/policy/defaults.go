@@ -129,9 +129,12 @@ func Default() *Policy {
 				Pattern: `(^|/)\.claude/plans/`,
 			},
 		},
-		// DenyMCP is empty by default: MCP tool semantics vary per server, so there
-		// is no safe universal block. Populating it via a policy file lets a repo
-		// deny specific servers/tools by name; the arm always logs MCP calls.
+		// AllowMCP is empty by default, which is the whole control: MCP tool
+		// semantics vary too widely per server for a safe universal block-list,
+		// so instead of trying to deny the dangerous ones, every MCP call is
+		// denied until a repo names what it trusts (control AC-02, least
+		// privilege). DenyMCP stays empty too — it only matters for carving a
+		// specific tool back out of a broad AllowMCP pattern.
 		SecretContent: []*Rule{
 			{Name: "aws-access-key", Control: "IO-02", Reason: "AWS access key id", Pattern: `AKIA[0-9A-Z]{16}`},
 			{Name: "anthropic-key", Control: "IO-02", Reason: "Anthropic API key", Pattern: `sk-ant-[A-Za-z0-9_-]{20,}`},

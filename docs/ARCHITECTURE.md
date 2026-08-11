@@ -58,10 +58,13 @@ side-effect-free. Decision order:
    `RestrictWritesToRoot` (opt-in; off by default), then `SecretContent`
    against `Content`.
 4. **`network`** → match `URL` against `DenyNetwork` (SSRF/scheme shapes).
-5. **`mcp`** → match `Tool` against `DenyMCP` (empty by default; opt-in by name).
+5. **`mcp`** → match `Tool` against `DenyMCP`, then require a match against
+   `AllowMCP` (empty by default, which blocks every call).
 
-Default verdict is **allow**; the first matching rule blocks and names the
-control and rule that fired.
+Default verdict is **allow** for every action except `mcp`, which is
+default-**closed** — see [MCP: the one default-closed
+action](#mcp-the-one-default-closed-action). Otherwise the first matching rule
+blocks and names the control and rule that fired.
 
 ### Path canonicalization
 
@@ -101,8 +104,11 @@ canonicalized destination falls outside the project root, with `AllowWriteOutsid
 as the exception list. It is the engine's one allow-list check — the project tree
 is permitted, everything else is denied by name.
 
-Off by default, for the same reason `DenyMCP` is empty: turning it on is a repo's
-call, and defaulting it on would break existing installs. Two design notes:
+Off by default: turning it on is a repo's call, and defaulting it on would break
+existing installs that write outside the tree on purpose. (Contrast `AllowMCP`,
+below — same allow-list shape, opposite default, because an unnamed MCP server
+is a much easier thing to live without than an unnamed write path.) Two design
+notes:
 
 - **`AllowWriteOutside` is the only rule set that weakens policy.** Every other
   set adds a block; this one removes one, so a broad pattern disables the control
@@ -125,9 +131,9 @@ in code rather than a negative-lookahead pattern. Everything else is RE2.
 
 ## Policy
 
-`policy.Policy` holds seven rule sets — `DenyExec`, `DenyPath`, `ProtectWrite`,
-`SecretContent`, `DenyNetwork`, `DenyMCP`, and `AllowWriteOutside` — each a list
-of `Rule{Name, Pattern, Control, Reason}`, plus the boolean
+`policy.Policy` holds eight rule sets — `DenyExec`, `DenyPath`, `ProtectWrite`,
+`SecretContent`, `DenyNetwork`, `DenyMCP`, `AllowMCP`, and `AllowWriteOutside` —
+each a list of `Rule{Name, Pattern, Control, Reason}`, plus the boolean
 `RestrictWritesToRoot`. Any new set must be added to the slice `Compile` walks;
 `Rule.Match` is nil-safe, so an uncompiled set silently never matches.
 
@@ -341,14 +347,33 @@ public host: there's no reliable deterministic signal for that, and claiming
 otherwise would violate the "honest limits" ethos. True network containment is
 the sandbox tier's `--network none`.
 
-**`mcp` / `DenyMCP`.** MCP tool calls are named `mcp__<server>__<tool>`;
-`ClaudeStyleEvent()` maps that prefix to an `ActionMCP` event carrying the tool
-name, and `zta init` adds `mcp__.*` to the matcher. `DenyMCP` is **empty by
-default** — MCP tool semantics vary per server, so there's no safe universal
-block — but the arm still runs on every call, which means MCP invocations now
-appear in the audit log (observability that didn't exist before). A repo can
-deny specific servers/tools by name with a `deny_mcp` rule, e.g.
-`{"deny_mcp":[{"name":"no-shell-mcp","control":"AC-01","reason":"…","pattern":"^mcp__shell__"}]}`.
+### MCP: the one default-closed action
+
+**`mcp` / `AllowMCP` (control AC-02).** MCP tool calls are named
+`mcp__<server>__<tool>`; `ClaudeStyleEvent()` maps that prefix to an
+`ActionMCP` event carrying the tool name, and `zta init` adds `mcp__.*` to the
+matcher. Every other action is deny-list: named dangerous things are blocked,
+everything else passes. MCP inverts that — `AllowMCP` is **empty by default,
+which blocks every MCP call**. Server capabilities vary too widely (a `shell`
+MCP server and a `docs-search` one are not the same risk) for a fixed
+block-list to be safe, so instead of guessing which tools are dangerous, the
+engine requires a repo to name the ones it trusts:
+
+```json
+{ "allow_mcp": [
+  { "name": "github-mcp", "control": "AC-02",
+    "reason": "repo issue triage",
+    "pattern": "^mcp__github__" }
+] }
+```
+
+`DenyMCP` still exists, evaluated *before* `AllowMCP`, for carving a specific
+tool back out of a server a repo otherwise allow-lists broadly — e.g. allow
+`^mcp__github__` but deny `^mcp__github__delete_repo$`. It is inert on a repo
+with no `AllowMCP` rules, since nothing reaches it to deny.
+
+Every MCP call is evaluated and appears in the audit log regardless of verdict
+— observability that didn't exist before this landed.
 
 Copilot's name-substring adapter also recognizes fetch-style (`web`/`fetch`) and
 `mcp`-prefixed tools; Cursor inherits both via its `preToolUse` → `ClaudeStyleEvent`

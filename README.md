@@ -80,6 +80,14 @@ coverage. The exception is when a release starts gating a *new tool*: the set of
 tools the hook fires on lives in your agent's config, so picking up new coverage
 means re-wiring with `--force` (see the notes below).
 
+> **That's a claim about wiring, not about policy fields you opt into.**
+> `allow_mcp` and `restrict_writes_to_root` are default-closed / stricter than
+> the rest of the policy, and each needs a companion allow-list populated
+> before you flip it on — see [Customizing what's
+> blocked](#customizing-whats-blocked). Enabling `restrict_writes_to_root`
+> with an empty `allow_write_outside` blocks routine writes (package caches,
+> git config, agent session state) immediately.
+
 **Prebuilt binary:** download the new version for your platform from
 [Releases](../../releases), replace the old one on your `PATH`, and confirm:
 
@@ -176,11 +184,25 @@ The defaults already cover the common dangers — no config needed:
 | Secrets in code | committing API keys, tokens, private keys |
 | Tampering | writing to `.claude/`, `.zta/`, `.git/` |
 | Web-fetch SSRF | fetching `169.254.169.254` (cloud metadata), `localhost`/private IPs, `file://` URLs |
+| MCP tool calls | **every call, until you allow-list a server** (see below) |
 
 Beyond shell commands and file access, the guard also gates the agent's
-**`WebFetch`** (blocking the SSRF shapes above) and logs every **MCP** tool call
-(`mcp__*`). MCP has no default blocks — its tool semantics vary per server — but
-you can deny specific servers/tools by name with a `deny_mcp` rule.
+**`WebFetch`** (blocking the SSRF shapes above) and every **MCP** tool call
+(`mcp__*`). MCP is the one exception to "deny-list, nothing blocked out of the
+box": server capabilities vary too widely to guess which tools are dangerous,
+so `zta` blocks all of them until you name the ones you trust with an
+`allow_mcp` rule:
+
+```json
+{ "allow_mcp": [
+  { "name": "github-mcp", "control": "AC-02",
+    "reason": "repo issue triage",
+    "pattern": "^mcp__github__" }
+] }
+```
+
+`deny_mcp` still works for carving one tool back out of a server you otherwise
+allow broadly (e.g. allow `^mcp__github__` but deny the delete-repo tool).
 
 To add your own rules, create a `zta.json` (start one with `zta init --policy`) and
 pass it with `--policy`. Each rule is just a name + a regex. For example, to block

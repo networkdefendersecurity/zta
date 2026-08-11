@@ -66,7 +66,13 @@ type Policy struct {
 	ProtectWrite  []*Rule `json:"protect_write"`  // paths write-protected within the project
 	SecretContent []*Rule `json:"secret_content"` // secret patterns blocked from being written
 	DenyNetwork   []*Rule `json:"deny_network"`   // blocked fetch URLs (SSRF, scheme escapes)
-	DenyMCP       []*Rule `json:"deny_mcp"`       // blocked MCP tool names (opt-in; empty by default)
+	DenyMCP       []*Rule `json:"deny_mcp"`       // MCP tool names denied even within an allow-listed server
+
+	// AllowMCP is the MCP allow-list. MCP is default-closed: a tool call is
+	// permitted only if its name matches a rule here. Empty (the default)
+	// blocks every MCP call. Populate it per repo to name the servers/tools
+	// this agent is trusted to use, e.g. `^mcp__github__`.
+	AllowMCP []*Rule `json:"allow_mcp"`
 
 	// RestrictWritesToRoot denies every file write that resolves outside
 	// ProjectRoot, rather than only the paths ProtectWrite names. Off by
@@ -88,7 +94,7 @@ type Policy struct {
 
 // Compile prepares all rule regexes for matching. Call once after loading.
 func (p *Policy) Compile() error {
-	for _, set := range [][]*Rule{p.DenyExec, p.DenyPath, p.ProtectWrite, p.SecretContent, p.DenyNetwork, p.DenyMCP, p.AllowWriteOutside} {
+	for _, set := range [][]*Rule{p.DenyExec, p.DenyPath, p.ProtectWrite, p.SecretContent, p.DenyNetwork, p.DenyMCP, p.AllowMCP, p.AllowWriteOutside} {
 		for _, r := range set {
 			re, err := regexp.Compile(r.Pattern)
 			if err != nil {

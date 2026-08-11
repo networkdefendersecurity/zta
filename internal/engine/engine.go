@@ -51,6 +51,9 @@ func Evaluate(p *policy.Policy, e *policy.Event) policy.Decision {
 		if d, blocked := matchSet(p.DenyMCP, e.Tool); blocked {
 			return d
 		}
+		if d, blocked := mcpNotAllowed(p, e.Tool); blocked {
+			return d
+		}
 	}
 	return policy.Decision{Allow: true}
 }
@@ -150,6 +153,24 @@ func outsideRoot(p *policy.Policy, path, root string) (policy.Decision, bool) {
 		Rule:    "outside-project-root",
 		Control: "AC-01",
 		Reason:  "write outside the project root: " + path,
+	}, true
+}
+
+// mcpNotAllowed blocks MCP tool calls that are not explicitly allow-listed.
+// Unlike every other action, mcp is default-closed: MCP server capabilities
+// vary too widely for a fixed block-list to be safe, so the engine requires
+// each tool to be named in AllowMCP before it runs (control AC-02, least
+// privilege). An empty or unset Tool never matches (matchAny), so it is
+// blocked too — there is nothing to allow-list against.
+func mcpNotAllowed(p *policy.Policy, tool string) (policy.Decision, bool) {
+	if matchAny(p.AllowMCP, tool) != nil {
+		return policy.Decision{}, false
+	}
+	return policy.Decision{
+		Allow:   false,
+		Rule:    "mcp-not-allow-listed",
+		Control: "AC-02",
+		Reason:  "MCP tool not in the allow-list: " + tool,
 	}, true
 }
 

@@ -56,9 +56,9 @@ func TestWebFetchAndMCP(t *testing.T) {
 	if code, _, _ := runHook(t, "claude-code", `{"tool_name":"WebFetch","tool_input":{"url":"https://go.dev/doc/"}}`); code != 0 {
 		t.Errorf("claude WebFetch public: code=%d want 0", code)
 	}
-	// MCP calls are now gated (evaluated + logged); allowed by default policy.
-	if code, _, _ := runHook(t, "claude-code", `{"tool_name":"mcp__github__create_issue","tool_input":{"title":"x"}}`); code != 0 {
-		t.Errorf("claude MCP default-allow: code=%d want 0", code)
+	// MCP calls are default-closed: blocked absent an AllowMCP rule.
+	if code, _, errb := runHook(t, "claude-code", `{"tool_name":"mcp__github__create_issue","tool_input":{"title":"x"}}`); code != 2 || !strings.Contains(errb, "blocked") {
+		t.Errorf("claude MCP default-closed: code=%d stderr=%q want blocked", code, errb)
 	}
 	// Copilot fetch-style tool maps to a network event and is blocked for SSRF.
 	if code, out, _ := runHook(t, "copilot", `{"toolName":"web-fetch","toolArgs":{"url":"http://127.0.0.1:5000/"}}`); code != 2 || !strings.Contains(out, `"deny"`) {

@@ -416,3 +416,10 @@ only.
 - Only the agent's *declared* tool calls are seen at the hook boundary; raw
   sockets opened inside a `Bash` command are the shell guard's concern, and
   full network containment belongs to the sandbox/Docker tier.
+- **`RestrictWritesToRoot` requires populating `AllowWriteOutside` first.**
+  Most toolchains write to `$HOME` routinely — package caches, git config,
+  agent session state — and enabling the restriction with an empty allow-list
+  blocks those writes immediately. See [Restricting writes to the project
+  root](#restricting-writes-to-the-project-root-opt-in). Unlike the other
+  entries here, this isn't a permanent limitation; it's a misconfiguration
+  trap worth flagging just as prominently.

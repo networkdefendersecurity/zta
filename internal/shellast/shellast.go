@@ -11,10 +11,10 @@
 // is the zero value, so a field that is never set stays unsafe. Callers must
 // treat Unresolved as "cannot prove", never as "safe".
 //
-// The package is observational today. It decides nothing. Before extending it,
-// read docs/STRUCTURAL-ENGINE.md, which records the remaining work and the
-// findings behind the current design. Several of those findings contradict the
-// obvious approach, and one of them fails open.
+// The package decides nothing by itself. It reports what a command is, and
+// internal/engine applies rules to that report. Before extending it, read
+// docs/STRUCTURAL-ENGINE.md, which records the findings behind the current
+// design. Several of them contradict the obvious approach, and one fails open.
 package shellast
 
 import (
@@ -62,6 +62,26 @@ type Redirect struct {
 	Target Arg
 }
 
+// writeOps are the redirection operators whose target is a path the shell
+// writes to. Three groups are deliberately absent:
+//
+//	<& >&        the word is a file descriptor, so `2>&1` is not a write to "1"
+//	<< <<- <<<   the word is a heredoc delimiter, so `cat <<EOF` is not a write
+//	             to a file named EOF
+//	<            a read
+//
+// `<>` is included: it opens the target for writing as well as reading.
+var writeOps = map[string]bool{
+	">": true, ">>": true, ">|": true, ">>|": true,
+	"&>": true, "&>|": true, "&>>": true, "&>>|": true,
+	"<>": true,
+}
+
+// IsWrite reports whether the operator writes to the path in Target. A caller
+// that routes redirect targets into path checks must consult this first,
+// because several operators carry a word that is not a path at all.
+func (r Redirect) IsWrite() bool { return writeOps[r.Op] }
+
 // Invocation is one command the shell will execute.
 type Invocation struct {
 	Argv      []Arg
@@ -108,15 +128,24 @@ func (in Invocation) Args() ([]string, bool) {
 }
 
 func (in Invocation) String() string {
-	parts := make([]string, 0, len(in.Argv))
+	parts := make([]string, 0, len(in.Argv)+len(in.Redirects))
 	for _, a := range in.Argv {
-		if a.Resolution == Resolved {
-			parts = append(parts, a.Raw)
-		} else {
-			parts = append(parts, "<?"+a.Reason+">")
-		}
+		parts = append(parts, a.String())
+	}
+	// Redirects are rendered because an invocation can consist of nothing else.
+	// A redirect attached to a compound command has no argv to describe it.
+	for _, r := range in.Redirects {
+		parts = append(parts, r.Op+r.Target.String())
 	}
 	return strings.Join(parts, " ")
+}
+
+// String renders the literal when proven, and the reason it is not when not.
+func (a Arg) String() string {
+	if a.Resolution == Resolved {
+		return a.Raw
+	}
+	return "<?" + a.Reason + ">"
 }
 
 // Result is the outcome of analyzing one command string.
@@ -127,6 +156,18 @@ type Result struct {
 	// as "no violation present".
 	Truncated   bool
 	TruncReason string
+	// ParseError is why the command did not parse, on the same Result whose
+	// error return is non-nil. Both are set together so a caller that logs and
+	// a caller that decides read one fact rather than two. Checking the error
+	// return is still how a decision fails closed.
+	ParseError string
+}
+
+// Complete reports that the analysis describes the whole command: it parsed,
+// and no cap stopped the walk. Anything else means "unknown", never "safe".
+// A rule that may overturn another rule's verdict must require this.
+func (r *Result) Complete() bool {
+	return r != nil && r.ParseError == "" && !r.Truncated
 }
 
 // Limits caps the work one command string can cause. Every cap fails closed:
@@ -135,19 +176,74 @@ type Limits struct {
 	MaxInputBytes  int
 	MaxDepth       int
 	MaxInvocations int
+	MaxNesting     int
 }
 
-// DefaultLimits are sized for a hook on the hot path of every tool call.
+// DefaultLimits are sized for a hook on the hot path of every tool call. The
+// input cap matches the audit log's own command cap: a command larger than the
+// log can record is a command no trail can describe afterwards.
 func DefaultLimits() Limits {
-	return Limits{MaxInputBytes: 128 << 10, MaxDepth: 8, MaxInvocations: 256}
+	return Limits{MaxInputBytes: 16 << 10, MaxDepth: 8, MaxInvocations: 256, MaxNesting: 1000}
+}
+
+// maxNesting reports the deepest bracket nesting in src.
+//
+// MaxDepth is applied by the walker, which runs only after the parser has
+// already returned, so it cannot bound the parser's own recursion. Deeply
+// nested input such as `$(( $(( $(( ...` recurses inside the parser and can
+// exhaust the goroutine stack. A Go stack overflow is fatal and recover()
+// cannot catch it, so the depth is bounded before the parser sees the input.
+func maxNesting(src string) int {
+	var paren, brace, brack, ticks, deepest int
+	note := func(d int) {
+		if d > deepest {
+			deepest = d
+		}
+	}
+	for i := 0; i < len(src); i++ {
+		switch src[i] {
+		case '(':
+			paren++
+			note(paren)
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '{':
+			brace++
+			note(brace)
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case '[':
+			brack++
+			note(brack)
+		case ']':
+			if brack > 0 {
+				brack--
+			}
+		case '`':
+			ticks++
+		}
+	}
+	// Backticks do not pair by direction, so each pair counts as one level.
+	note(ticks / 2)
+	return deepest
 }
 
 // interpreters run a script supplied as a string argument. Their -c payload is
 // re-parsed rather than treated as opaque data, which is what makes
 // `sh -c 'rm -rf /'` visible at all.
+// busybox is absent on purpose. It is a multi-call binary, so `busybox rm -rf /`
+// runs its rm applet rather than a script. Treating it as an interpreter made
+// interpreterPayload stop at the first non-flag argument and return, so the rm
+// was never emitted and the only invocation was argv[0] == "busybox". It is a
+// wrapper. `busybox sh -c ...` still reaches this map, because unwrap re-checks
+// the command it uncovers.
 var interpreters = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "dash": true, "ash": true,
-	"ksh": true, "mksh": true, "busybox": true,
+	"ksh": true, "mksh": true,
 }
 
 // wrappers run another command given as their trailing arguments. The wrapped
@@ -159,7 +255,8 @@ var interpreters = map[string]bool{
 var wrappers = map[string]bool{
 	"sudo": true, "doas": true, "env": true, "nohup": true, "timeout": true,
 	"nice": true, "ionice": true, "setsid": true, "stdbuf": true, "chrt": true,
-	"eatmydata": true, "proxychains": true,
+	"eatmydata": true, "proxychains": true, "busybox": true, "command": true,
+	"exec": true, "builtin": true, "flock": true, "unbuffer": true,
 }
 
 // stdinDriven commands build their argv from stdin, so the dangerous operand is
@@ -180,18 +277,41 @@ func Parse(command string) (*Result, error) {
 }
 
 // ParseWithLimits is Parse with explicit resource caps.
+//
+// A resource cap is not a parse error. Exceeding one yields an empty Result
+// marked Truncated, which callers already have to treat as "unknown". Returning
+// an error instead would file a size problem under "this text is not shell",
+// which is a different claim and which contaminates any measurement of the
+// real parse-error rate.
 func ParseWithLimits(command string, lim Limits) (*Result, error) {
 	if lim.MaxInputBytes > 0 && len(command) > lim.MaxInputBytes {
-		return nil, fmt.Errorf("command exceeds %d bytes", lim.MaxInputBytes)
+		return &Result{Truncated: true, TruncReason: "input-cap"}, nil
+	}
+	if lim.MaxNesting > 0 && maxNesting(command) > lim.MaxNesting {
+		return &Result{Truncated: true, TruncReason: "nesting-cap"}, nil
 	}
 	file, err := parseFile(command)
 	if err != nil {
-		return nil, err
+		return &Result{ParseError: err.Error()}, err
 	}
-	w := &walker{lim: lim, res: &Result{}, seen: map[*syntax.CallExpr]bool{}}
+	return walkFile(file, lim).res, nil
+}
+
+// walkFile runs both passes over a parsed file and returns the walker. The
+// walker is returned rather than its Result so a test can inspect what the
+// sweeps recorded. Parse and the fuzz target share this, so the fuzzer
+// exercises the real pipeline instead of a copy that can drift from it.
+func walkFile(file *syntax.File, lim Limits) *walker {
+	w := &walker{
+		lim:       lim,
+		res:       &Result{},
+		seen:      map[*syntax.CallExpr]bool{},
+		seenRedir: map[*syntax.Redirect]bool{},
+	}
 	w.stmts(file.Stmts, 0, "top")
 	w.sweep(file)
-	return w.res, nil
+	w.sweepRedirects(file)
+	return w
 }
 
 // parseFile parses with the bash variant, which is the superset the agent tool
@@ -204,9 +324,10 @@ func parseFile(src string) (*syntax.File, error) {
 }
 
 type walker struct {
-	lim  Limits
-	res  *Result
-	seen map[*syntax.CallExpr]bool
+	lim       Limits
+	res       *Result
+	seen      map[*syntax.CallExpr]bool
+	seenRedir map[*syntax.Redirect]bool
 }
 
 func (w *walker) truncate(reason string) bool {
@@ -262,7 +383,13 @@ func (w *walker) redirects(st *syntax.Stmt, depth int) []Redirect {
 	}
 	out := make([]Redirect, 0, len(st.Redirs))
 	for _, r := range st.Redirs {
-		if r == nil || r.Word == nil {
+		if r == nil {
+			continue
+		}
+		// Marked seen even when there is no word to render, so sweepRedirects
+		// does not report a redirect this pass already considered.
+		w.seenRedir[r] = true
+		if r.Word == nil {
 			continue
 		}
 		out = append(out, Redirect{Op: r.Op.String(), Target: renderWord(r.Word)})
@@ -282,6 +409,15 @@ func (w *walker) command(cmd syntax.Command, depth int, origin string, redirs []
 		w.truncate("depth cap reached")
 		w.poison(depth, origin, "depth-cap")
 		return
+	}
+
+	// Only the CallExpr branch below consumes redirs. Every other branch
+	// recurses into a body that does not carry them, so a redirect attached to
+	// a compound command would vanish: `{ echo p; } > ~/.bashrc` writes a file
+	// that no invocation names. It is emitted here as an invocation with no
+	// argv, because a dropped write target reads downstream as "no write here".
+	if _, isCall := cmd.(*syntax.CallExpr); !isCall && len(redirs) > 0 {
+		w.emit(Invocation{Redirects: redirs, Depth: depth, Origin: "compound-redirect"})
 	}
 
 	switch c := cmd.(type) {
@@ -475,8 +611,11 @@ func (w *walker) unwrap(in Invocation, depth int, wrapper string) {
 // leadingOperands reports how many positional arguments a wrapper consumes for
 // itself before the command it runs.
 func leadingOperands(wrapper string) int {
-	if wrapper == "timeout" {
+	switch wrapper {
+	case "timeout":
 		return 1 // DURATION
+	case "flock":
+		return 1 // the lock file or directory
 	}
 	return 0
 }
@@ -501,6 +640,9 @@ func takesValue(wrapper, flag string) bool {
 		return flag == "-u" || flag == "--user" || flag == "-g" || flag == "--group" || flag == "-p"
 	case "env":
 		return flag == "-u" || flag == "--unset" || flag == "-S"
+	case "flock":
+		return flag == "-w" || flag == "--wait" || flag == "--timeout" ||
+			flag == "-E" || flag == "--conflict-exit-code"
 	}
 	return false
 }
@@ -518,9 +660,10 @@ func (w *walker) nested(src string, depth int, origin string) {
 		w.poison(depth, origin, "nested-parse-error")
 		return
 	}
-	sub := &walker{lim: w.lim, res: w.res, seen: w.seen}
+	sub := &walker{lim: w.lim, res: w.res, seen: w.seen, seenRedir: w.seenRedir}
 	sub.stmts(file.Stmts, depth, origin)
 	sub.sweep(file)
+	sub.sweepRedirects(file)
 }
 
 // nestedFromWord walks command substitutions that appear inside a word. They
@@ -563,6 +706,25 @@ func (w *walker) sweep(file *syntax.File) {
 			argv = append(argv, renderWord(word))
 		}
 		w.emit(Invocation{Argv: argv, Depth: 0, Origin: "unvisited"})
+		return true
+	})
+}
+
+// sweepRedirects is sweep's counterpart for redirections, and it exists for the
+// same reason. A redirect reached only through a node kind the dispatch does
+// not name would contribute nothing, and a missing write target reads
+// downstream as "nothing is written here", which is a silent allow.
+func (w *walker) sweepRedirects(file *syntax.File) {
+	syntax.Walk(file, func(n syntax.Node) bool {
+		r, ok := n.(*syntax.Redirect)
+		if !ok || w.seenRedir[r] || r.Word == nil {
+			return true
+		}
+		w.seenRedir[r] = true
+		w.emit(Invocation{
+			Redirects: []Redirect{{Op: r.Op.String(), Target: renderWord(r.Word)}},
+			Origin:    "unvisited-redirect",
+		})
 		return true
 	})
 }

@@ -266,6 +266,136 @@ func TestRedirectTargets(t *testing.T) {
 	}
 }
 
+// findRedirect reports whether any invocation carries a resolved redirect with
+// this operator and target. This is the question the write gate will ask.
+func findRedirect(r *Result, op, target string) bool {
+	for _, in := range r.Invocations {
+		for _, rd := range in.Redirects {
+			if rd.Op == op && rd.Target.Resolution == Resolved && rd.Target.Raw == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestCompoundRedirect covers redirects attached to something other than a
+// simple command. Only the CallExpr branch consumes them, so every one of these
+// shapes used to lose its write target entirely.
+func TestCompoundRedirect(t *testing.T) {
+	for _, src := range []string{
+		`{ echo pwned; } > /root/.bashrc`,
+		`( echo pwned ) > /root/.bashrc`,
+		`if true; then echo pwned; fi > /root/.bashrc`,
+		`while false; do echo pwned; done > /root/.bashrc`,
+		`for i in a b; do echo $i; done > /root/.bashrc`,
+		`case x in x) echo pwned;; esac > /root/.bashrc`,
+	} {
+		t.Run(src, func(t *testing.T) {
+			r := mustParse(t, src)
+			if !findRedirect(r, ">", "/root/.bashrc") {
+				t.Errorf("compound redirect target lost: %s", Describe(r))
+			}
+		})
+	}
+}
+
+// TestWriteOperators pins which operators name a path the shell writes to.
+// Three groups carry a word that is not a path at all, and treating those as
+// write targets would invent files named "1" and "EOF".
+func TestWriteOperators(t *testing.T) {
+	writes := []struct{ src, op string }{
+		{`echo x > /root/f`, ">"},
+		{`echo x >> /root/f`, ">>"},
+		{`echo x >| /root/f`, ">|"},
+		{`echo x &> /root/f`, "&>"},
+		{`echo x &>> /root/f`, "&>>"},
+		{`echo x <> /root/f`, "<>"},
+	}
+	for _, tc := range writes {
+		t.Run("write "+tc.src, func(t *testing.T) {
+			r := mustParse(t, tc.src)
+			var found bool
+			for _, in := range r.Invocations {
+				for _, rd := range in.Redirects {
+					if rd.Op == tc.op {
+						found = true
+						if !rd.IsWrite() {
+							t.Errorf("%s must be a write operator", tc.op)
+						}
+						if rd.Target.Raw != "/root/f" {
+							t.Errorf("target = %q, want /root/f", rd.Target.Raw)
+						}
+					}
+				}
+			}
+			if !found {
+				t.Errorf("operator %s not captured: %s", tc.op, Describe(r))
+			}
+		})
+	}
+
+	notPaths := []struct{ src, op string }{
+		{`echo x 2>&1`, ">&"},
+		{`cat <&3`, "<&"},
+		{"cat <<EOF\nbody\nEOF", "<<"},
+		{`cat <<< word`, "<<<"},
+		{`cat < /etc/hosts`, "<"},
+	}
+	for _, tc := range notPaths {
+		t.Run("not-a-write "+tc.src, func(t *testing.T) {
+			r := mustParse(t, tc.src)
+			for _, in := range r.Invocations {
+				for _, rd := range in.Redirects {
+					if rd.Op == tc.op && rd.IsWrite() {
+						t.Errorf("%s must not be treated as a write to %q", tc.op, rd.Target.Raw)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestMulticallBinaryIsAWrapper covers busybox, which runs an applet named by
+// its first argument. Filing it as an interpreter made the payload scan stop at
+// that argument and return, so the real command was never emitted.
+func TestMulticallBinaryIsAWrapper(t *testing.T) {
+	t.Run("applet form", func(t *testing.T) {
+		r := mustParse(t, `busybox rm -rf /`)
+		if !findRM(r, "/") {
+			t.Errorf("busybox applet must surface rm: %s", Describe(r))
+		}
+	})
+	t.Run("still an interpreter behind sh", func(t *testing.T) {
+		r := mustParse(t, `busybox sh -c 'rm -rf /'`)
+		if !findRM(r, "/") {
+			t.Errorf("busybox sh -c payload must be re-parsed: %s", Describe(r))
+		}
+	})
+}
+
+// TestWrapperUnwrapping covers the wrappers that run a command given in their
+// trailing arguments, including the two that take a positional operand first.
+func TestWrapperUnwrapping(t *testing.T) {
+	for _, src := range []string{
+		`command rm -rf /`,
+		`exec rm -rf /`,
+		`builtin rm -rf /`,
+		`unbuffer rm -rf /`,
+		`flock /tmp/lock rm -rf /`,
+		`flock -w 5 /tmp/lock rm -rf /`,
+		`timeout 5 rm -rf /`,
+		`sudo -u root rm -rf /`,
+	} {
+		t.Run(src, func(t *testing.T) {
+			r := mustParse(t, src)
+			if !findRM(r, "/") {
+				t.Errorf("wrapped rm not surfaced: %s", Describe(r))
+			}
+		})
+	}
+}
+
 // TestUnresolvedRedirect makes sure a redirect target gets the same treatment
 // as an argv element.
 func TestUnresolvedRedirect(t *testing.T) {
@@ -385,10 +515,40 @@ func TestTildeIsUnresolved(t *testing.T) {
 // TestLimits verifies every cap fails closed rather than silently truncating
 // into an empty, innocent-looking result.
 func TestLimits(t *testing.T) {
+	// A resource cap is not a syntax problem, so it reports Truncated like
+	// every other cap rather than an error. Filing it as a parse error would
+	// claim the text is not shell, and would inflate any measurement of the
+	// real parse-error rate.
 	t.Run("input size", func(t *testing.T) {
 		big := "echo " + strings.Repeat("a", 1<<20)
-		if _, err := ParseWithLimits(big, Limits{MaxInputBytes: 1024}); err == nil {
-			t.Error("oversized input must error")
+		r, err := ParseWithLimits(big, Limits{MaxInputBytes: 1024})
+		if err != nil {
+			t.Fatalf("input cap must not report a parse error: %v", err)
+		}
+		if !r.Truncated {
+			t.Error("input cap must set Truncated")
+		}
+		if r.TruncReason != "input-cap" {
+			t.Errorf("TruncReason = %q, want input-cap", r.TruncReason)
+		}
+		if len(r.Invocations) != 0 {
+			t.Errorf("a capped parse must emit nothing, got %d", len(r.Invocations))
+		}
+	})
+
+	// The parser recurses before any walker cap is consulted, and a Go stack
+	// overflow cannot be recovered, so nesting is bounded on the raw text.
+	t.Run("nesting", func(t *testing.T) {
+		src := "echo " + strings.Repeat("$((", 5000) + strings.Repeat("))", 5000)
+		r, err := ParseWithLimits(src, Limits{MaxInputBytes: 1 << 20, MaxNesting: 1000})
+		if err != nil {
+			t.Fatalf("nesting cap must not report a parse error: %v", err)
+		}
+		if !r.Truncated {
+			t.Error("nesting cap must set Truncated")
+		}
+		if r.TruncReason != "nesting-cap" {
+			t.Errorf("TruncReason = %q, want nesting-cap", r.TruncReason)
 		}
 	})
 

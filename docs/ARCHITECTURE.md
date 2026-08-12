@@ -245,6 +245,12 @@ Those rates are what decide whether the structural view can drive decisions: a
 command it cannot resolve is one a structural engine would have to ask about,
 and a prompt nobody reads is not a control.
 
+**Before you extend this package, read
+[`STRUCTURAL-ENGINE.md`](STRUCTURAL-ENGINE.md).** It records the remaining work
+and the findings that shaped the current design. Several of those findings
+contradict the obvious approach. `expand.Literal` renders `"$HOME"` as the empty
+string and reports no error, so expanding before poisoning fails open.
+
 ## Policy
 
 `policy.Policy` holds eight rule sets — `DenyExec`, `DenyPath`, `ProtectWrite`,

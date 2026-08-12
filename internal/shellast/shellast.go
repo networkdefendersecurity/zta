@@ -10,6 +10,11 @@
 // variable, a command substitution, or a glob is marked Unresolved. Unresolved
 // is the zero value, so a field that is never set stays unsafe. Callers must
 // treat Unresolved as "cannot prove", never as "safe".
+//
+// The package is observational today. It decides nothing. Before extending it,
+// read docs/STRUCTURAL-ENGINE.md, which records the remaining work and the
+// findings behind the current design. Several of those findings contradict the
+// obvious approach, and one of them fails open.
 package shellast
 
 import (

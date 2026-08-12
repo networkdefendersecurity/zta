@@ -143,7 +143,7 @@ func TestEvaluate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := mustPolicy(t, tc.root)
 			d := Evaluate(p, &tc.ev)
-			if blocked := !d.Allow; blocked != tc.wantBlock {
+			if blocked := !d.Permitted(); blocked != tc.wantBlock {
 				t.Fatalf("Evaluate(%q) blocked=%v want %v (rule=%q reason=%q)",
 					tc.name, blocked, tc.wantBlock, d.Rule, d.Reason)
 			}
@@ -173,9 +173,72 @@ func TestProtectWriteResolvesSymlinks(t *testing.T) {
 
 	p := mustPolicy(t, root)
 	ev := policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(link, "config"), Content: "x"}
-	if d := Evaluate(p, &ev); d.Allow {
+	if d := Evaluate(p, &ev); d.Permitted() {
 		t.Error("write through a symlink into .git/ should be blocked")
 	}
+}
+
+// TestCwdResolvesRelativePaths covers the direction a relative path is resolved
+// in. Joining to the project root is only correct while the agent sits at the
+// root. Once it has changed directory the same text names a different file, and
+// the error goes both ways: an escape can land inside the root and be allowed,
+// and an in-tree path can land outside it and be denied.
+func TestCwdResolvesRelativePaths(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "sub", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// From two levels down, ../../.claude/settings.json is the protected
+	// directory. Resolved against the root instead it would name a path two
+	// levels above the repo, which no rule guards.
+	t.Run("escape upward reaches the policy directory", func(t *testing.T) {
+		p := mustPolicy(t, root)
+		ev := policy.Event{
+			Action:  policy.ActionFileWrite,
+			Path:    filepath.Join("..", "..", ".claude", "settings.json"),
+			Content: "{}",
+			Cwd:     filepath.Join(root, "sub", "deep"),
+		}
+		if d := Evaluate(p, &ev); d.Permitted() {
+			t.Error("a relative escape into .claude/ must be blocked when Cwd is honored")
+		}
+	})
+
+	// The same text with no Cwd resolves against the root and escapes the repo
+	// entirely, so nothing guards it. This pins the old behavior so a later
+	// change to the default base cannot pass unnoticed.
+	t.Run("no Cwd falls back to the project root", func(t *testing.T) {
+		p := mustPolicy(t, root)
+		ev := policy.Event{
+			Action:  policy.ActionFileWrite,
+			Path:    filepath.Join("..", "..", ".claude", "settings.json"),
+			Content: "{}",
+		}
+		if d := Evaluate(p, &ev); !d.Permitted() {
+			t.Errorf("without Cwd this resolves outside the repo and is unguarded, got rule=%q", d.Rule)
+		}
+	})
+
+	// A Cwd inside the tree must not turn an ordinary in-tree write into a
+	// denial. This is the false-positive direction of the same change.
+	t.Run("in-tree write stays allowed", func(t *testing.T) {
+		p := mustPolicy(t, root)
+		p.RestrictWritesToRoot = true
+		p.AllowWriteOutside = nil
+		ev := policy.Event{
+			Action:  policy.ActionFileWrite,
+			Path:    "notes.txt",
+			Content: "x",
+			Cwd:     filepath.Join(root, "sub", "deep"),
+		}
+		if d := Evaluate(p, &ev); !d.Permitted() {
+			t.Errorf("in-tree relative write must stay allowed, got rule=%q reason=%q", d.Rule, d.Reason)
+		}
+	})
 }
 
 // TestSymlinkToSecretFile covers audit finding F9: reading a symlink whose name
@@ -195,7 +258,7 @@ func TestSymlinkToSecretFile(t *testing.T) {
 	p := mustPolicy(t, root)
 	for _, path := range []string{notes, key} {
 		ev := policy.Event{Action: policy.ActionFileRead, Path: path}
-		if d := Evaluate(p, &ev); d.Allow {
+		if d := Evaluate(p, &ev); d.Permitted() {
 			t.Errorf("read of %s (symlink to credential material) should be blocked", path)
 		}
 	}
@@ -214,7 +277,7 @@ func TestProtectWriteResolvesSymlinkedRoot(t *testing.T) {
 
 	p := mustPolicy(t, alias) // root named by its alias
 	ev := policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(real, ".claude", "settings.json"), Content: "x"}
-	if d := Evaluate(p, &ev); d.Allow {
+	if d := Evaluate(p, &ev); d.Permitted() {
 		t.Error("write to the policy dir should be blocked when root is reached via a symlink")
 	}
 }
@@ -260,7 +323,7 @@ func TestRestrictWritesToRoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := strict(t, tc.root)
 			ev := policy.Event{Action: policy.ActionFileWrite, Path: tc.path, Content: "x"}
-			if blocked := !Evaluate(p, &ev).Allow; blocked != tc.wantBlock {
+			if blocked := !Evaluate(p, &ev).Permitted(); blocked != tc.wantBlock {
 				t.Fatalf("blocked=%v want %v", blocked, tc.wantBlock)
 			}
 		})
@@ -269,7 +332,7 @@ func TestRestrictWritesToRoot(t *testing.T) {
 	t.Run("reads are unaffected", func(t *testing.T) {
 		p := strict(t, root)
 		ev := policy.Event{Action: policy.ActionFileRead, Path: filepath.Join(outside, "dep.go")}
-		if !Evaluate(p, &ev).Allow {
+		if !Evaluate(p, &ev).Permitted() {
 			t.Error("restrict_writes_to_root must not gate reads")
 		}
 	})
@@ -277,7 +340,7 @@ func TestRestrictWritesToRoot(t *testing.T) {
 	t.Run("empty path is not judged", func(t *testing.T) {
 		p := strict(t, root)
 		ev := policy.Event{Action: policy.ActionFileWrite, Content: "package main"}
-		if !Evaluate(p, &ev).Allow {
+		if !Evaluate(p, &ev).Permitted() {
 			t.Error("a write with no destination path has nothing to compare against")
 		}
 	})
@@ -285,7 +348,7 @@ func TestRestrictWritesToRoot(t *testing.T) {
 	t.Run("off by default", func(t *testing.T) {
 		p := mustPolicy(t, root)
 		ev := policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(outside, "x.txt"), Content: "x"}
-		if !Evaluate(p, &ev).Allow {
+		if !Evaluate(p, &ev).Permitted() {
 			t.Error("out-of-root writes must stay allowed until a repo opts in")
 		}
 	})
@@ -317,7 +380,7 @@ func TestAllowWriteOutside(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ev := policy.Event{Action: policy.ActionFileWrite, Path: tc.path, Content: "x"}
-			if blocked := !Evaluate(p, &ev).Allow; blocked != tc.wantBlock {
+			if blocked := !Evaluate(p, &ev).Permitted(); blocked != tc.wantBlock {
 				t.Fatalf("blocked=%v want %v", blocked, tc.wantBlock)
 			}
 		})
@@ -331,10 +394,10 @@ func TestMCPDefaultClosed(t *testing.T) {
 	if err := p.Compile(); err != nil {
 		t.Fatal(err)
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); d.Permitted() {
 		t.Error("mcp__github__create_issue should be blocked: AllowMCP is empty by default")
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: ""}); d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: ""}); d.Permitted() {
 		t.Error("an empty tool name should be blocked, not treated as a non-match")
 	}
 }
@@ -347,10 +410,10 @@ func TestAllowMCPOptIn(t *testing.T) {
 	if err := p.Compile(); err != nil {
 		t.Fatal(err)
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); !d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); !d.Permitted() {
 		t.Error("mcp__github__create_issue should pass: matched by AllowMCP")
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__shell__exec"}); d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__shell__exec"}); d.Permitted() {
 		t.Error("mcp__shell__exec should stay blocked: not matched by AllowMCP")
 	}
 }
@@ -364,10 +427,10 @@ func TestDenyMCPCarveOut(t *testing.T) {
 	if err := p.Compile(); err != nil {
 		t.Fatal(err)
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__delete_repo"}); d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__delete_repo"}); d.Permitted() {
 		t.Error("mcp__github__delete_repo should be blocked by DenyMCP despite the broad AllowMCP match")
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); !d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionMCP, Tool: "mcp__github__create_issue"}); !d.Permitted() {
 		t.Error("mcp__github__create_issue should still pass")
 	}
 }
@@ -387,13 +450,13 @@ func TestPolicyFileTamper(t *testing.T) {
 	p := mustPolicy(t, root)
 	p.PolicyPath = policyPath
 
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: policyPath, Content: `{"allow_mcp":[{"pattern":".*"}]}`}); d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: policyPath, Content: `{"allow_mcp":[{"pattern":".*"}]}`}); d.Permitted() {
 		t.Error("write to the active policy file should be blocked, regardless of ProtectWrite")
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: "zta.json", Content: "{}"}); d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: "zta.json", Content: "{}"}); d.Permitted() {
 		t.Error("write to the active policy file by its relative path should also be blocked")
 	}
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(root, "other.json"), Content: "{}"}); !d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(root, "other.json"), Content: "{}"}); !d.Permitted() {
 		t.Error("writes to an unrelated file should still pass")
 	}
 }
@@ -403,7 +466,7 @@ func TestPolicyFileTamper(t *testing.T) {
 func TestPolicyFileTamperInert(t *testing.T) {
 	root := t.TempDir()
 	p := mustPolicy(t, root)
-	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(root, "zta.json"), Content: "{}"}); !d.Allow {
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(root, "zta.json"), Content: "{}"}); !d.Permitted() {
 		t.Error("with PolicyPath unset, a write to a file named zta.json should pass on its own merits")
 	}
 }

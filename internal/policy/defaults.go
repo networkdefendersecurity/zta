@@ -117,6 +117,76 @@ func Default() *Policy {
 				Pattern: `(?i)^(file|gopher|dict|ldap|ldaps|jar|netdoc|tftp):`,
 			},
 		},
+		// Structural rules match parsed argv rather than command text.
+		DenyCommand: []*CommandRule{
+			{
+				Name:    "destructive-delete-ast",
+				Control: "AC-01",
+				Reason:  "destructive recursive delete (rm -rf of a broad path)",
+				// The structural twin of destructive-delete. It matches the same
+				// idea deliberately: a recursive delete of a broad target. What
+				// it adds is not a wider net but a correct reading of the text.
+				// The regex form is defeated by an end-of-options `--`, by
+				// putting the operand before the flags, by ANSI-C quoting, and
+				// by splicing quotes into the command name or the operand. None
+				// of those survive a parse.
+				//
+				// It can also overturn that rule. `git commit -m 'do not rm -rf
+				// / ever'` matches the text and is not a delete, and the parse
+				// proves it: no invocation is a delete at all. See Vetoes.
+				Command:     []string{"rm", "rmdir"},
+				AnyFlag:     []string{"-r", "-R", "-f", "--recursive", "--force"},
+				BroadTarget: true,
+				// Inert unless the repo sets restrict_deletes_to_root.
+				OperandOutsideRoot: true,
+				Vetoes:             []string{"destructive-delete"},
+			},
+			{
+				Name:    "policy-tamper-ast",
+				Control: "IR-01",
+				Reason:  "tampering with the integrity-protected policy directory",
+				// The structural twin of policy-tamper, which is wrong in both
+				// directions. Its verb list has no word boundary, so `dd`
+				// matches inside `add`, and its `[^|;&]*` bridges arbitrary
+				// prose to reach a `.claude/` mentioned later in the same line.
+				// A commit message about the policy directory is blocked, and
+				// so is `grep -r install .claude/`, which only reads.
+				//
+				// Here the verb is argv[0] and the target is an operand, so
+				// prose cannot reach either. OperandWrites asks the file gate
+				// rather than restating its patterns, which is also what scopes
+				// the answer to this repo: a `.zta/` directory somewhere else
+				// on disk is not this project's policy.
+				Command: []string{
+					"rm", "mv", "cp", "chmod", "chown", "truncate",
+					"tee", "dd", "ln", "install",
+				},
+				OperandWrites: true,
+				Vetoes:        []string{"policy-tamper"},
+			},
+			{
+				Name:    "policy-tamper-sed-ast",
+				Control: "IR-01",
+				Reason:  "tampering with the integrity-protected policy directory",
+				// sed is separate because only `sed -i` writes. Folding it into
+				// the rule above would require -i of every verb there, and rm
+				// does not take one.
+				Command:       []string{"sed"},
+				AnyFlag:       []string{"-i", "--in-place"},
+				OperandWrites: true,
+				Vetoes:        []string{"policy-tamper"},
+			},
+		},
+		// Enforce. The structural rules decide alongside the text rules: they
+		// add a deny the text missed, and they may overturn a text deny they
+		// affirmatively proved wrong. Set "shadow" to run them without moving a
+		// verdict, or "off" to skip them, either in this file or via
+		// ZTA_STRUCTURAL.
+		Structural: StructuralEnforce,
+		// RestrictDeletesToRoot is off for the same reason RestrictWritesToRoot
+		// is: `rm -rf /tmp/build-cache` is ordinary in a container and in CI.
+		// A repo that never deletes outside its tree can opt in.
+		RestrictDeletesToRoot: false,
 		// RestrictWritesToRoot is off by default. Enabling it flips file writes
 		// from deny-list to allow-list ("only the project tree"), which is a
 		// stricter posture than the rest of the policy and would break existing

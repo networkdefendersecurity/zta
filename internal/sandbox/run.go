@@ -110,7 +110,10 @@ func Shim(name string, args []string) int {
 	ev.Session = os.Getenv("ZTA_SESSION")
 	d := engine.Evaluate(pol, ev)
 	auditlog.Log(pol.ProjectRoot, ev, d)
-	if !d.Allow {
+	// The shim replaces a binary mid-exec. There is no prompt to raise and no
+	// one to answer it, so an ask is a refusal here.
+	d = d.Resolve(ev, policy.AskDeny)
+	if !d.Permitted() {
 		fmt.Fprintf(os.Stderr, "zta: blocked in sandbox [%s/%s]: %s\n", d.Control, d.Rule, d.Reason)
 		return blockCode
 	}

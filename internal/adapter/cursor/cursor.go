@@ -31,6 +31,7 @@ type payload struct {
 	ToolInput map[string]any `json:"tool_input"`
 	FilePath  string         `json:"file_path"` // beforeReadFile
 	SessionID string         `json:"session_id"`
+	Cwd       string         `json:"cwd"`
 }
 
 func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
@@ -42,6 +43,10 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 	var err error
 	switch {
 	case in.Command != "":
+		// Shell is deliberately left unknown. beforeShellExecution carries the
+		// text of whatever shell the platform provides, which is PowerShell on
+		// Windows, and nothing in the payload says which. Claiming "posix" here
+		// would let a POSIX parse produce a confident answer about PowerShell.
 		ev = &policy.Event{Agent: "cursor", Action: policy.ActionExec, Command: in.Command}
 	case in.ToolName != "":
 		ev, err = adapter.ClaudeStyleEvent("cursor", in.ToolName, in.ToolInput)
@@ -52,17 +57,26 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 	}
 	if ev != nil {
 		ev.Session = in.SessionID
+		ev.Cwd = in.Cwd
 	}
 	return ev, err
 }
 
 func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
-	if d.Allow {
+	if d.Permitted() {
 		fmt.Fprintln(stdout, `{"permission":"allow"}`)
 		return 0
 	}
-	msg := fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason)
-	out, _ := json.Marshal(map[string]string{"permission": "deny", "agent_message": msg, "user_message": msg})
+	verdict, msg := "deny", fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason)
+	if d.Outcome == policy.OutcomeAsk {
+		verdict, msg = "ask", fmt.Sprintf("zta: [%s/%s] %s", d.Control, d.Rule, d.Reason)
+	}
+	out, _ := json.Marshal(map[string]string{"permission": verdict, "agent_message": msg, "user_message": msg})
 	fmt.Fprintln(stdout, string(out))
+	if verdict == "ask" {
+		// A prompt cannot also be a block, so the exit-2 backstop is given up
+		// here. The JSON is the only signal.
+		return 0
+	}
 	return 2 // also blocks, keeping us fail-closed if the JSON is ignored
 }

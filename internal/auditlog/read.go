@@ -22,6 +22,7 @@ type ViewOptions struct {
 	Lines       int    // trailing matching decisions to show first (0 = all)
 	OnlyBlocked bool   // show only blocks
 	OnlyAllowed bool   // show only allows
+	OnlyAsk     bool   // show only decisions put to a human
 	JSON        bool   // emit raw JSONL instead of the human-readable form
 }
 
@@ -29,8 +30,14 @@ type ViewOptions struct {
 // backlog and then blocks, emitting new decisions as they are appended, until
 // the process is interrupted.
 func View(w io.Writer, opts ViewOptions) error {
-	if opts.OnlyBlocked && opts.OnlyAllowed {
-		return errors.New("use only one of --blocked / --allowed")
+	n := 0
+	for _, on := range []bool{opts.OnlyBlocked, opts.OnlyAllowed, opts.OnlyAsk} {
+		if on {
+			n++
+		}
+	}
+	if n > 1 {
+		return errors.New("use only one of --blocked / --allowed / --ask")
 	}
 	path := Path(opts.Root)
 	if path == "" {
@@ -147,6 +154,9 @@ func matches(rec Record, opts ViewOptions) bool {
 	if opts.OnlyAllowed && rec.Decision != "allow" {
 		return false
 	}
+	if opts.OnlyAsk && rec.Decision != "ask" {
+		return false
+	}
 	return true
 }
 
@@ -161,8 +171,11 @@ func human(rec Record) string {
 		}
 	}
 	line := fmt.Sprintf("%s  %-5s  %-10s  %s", rec.Time, strings.ToUpper(rec.Decision), rec.Action, target)
-	if rec.Decision == "block" && (rec.Control != "" || rec.Rule != "") {
+	if rec.Decision != "allow" && (rec.Control != "" || rec.Rule != "") {
 		line += fmt.Sprintf("  [%s/%s]", rec.Control, rec.Rule)
+	}
+	if rec.Degraded != "" {
+		line += "  (" + rec.Degraded + ")"
 	}
 	return line
 }

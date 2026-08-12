@@ -236,14 +236,30 @@ each fail closed by setting `Truncated`, which callers must read as "unknown".
 A parse error is returned as an error, never as an empty result: an attacker can
 append text that the real shell tolerates and the parser rejects.
 
-### Current status: observation only
+### How the two engines combine
 
-The normalizer changes no verdict yet. `auditlog` records its output in a
-`shell` field beside the decision the regex rules produced. That field reports
-each invocation, the reasons any word stayed unresolved, and any parse error.
-Those rates are what decide whether the structural view can drive decisions: a
-command it cannot resolve is one a structural engine would have to ask about,
-and a prompt nobody reads is not a control.
+Both the text rules and the structural rules run, and the structural ones can
+move the verdict in either direction.
+
+A structural rule reaches one of three findings. It **found** its condition, and
+that unions with the text verdict to deny. It **proved the condition absent**,
+which may overturn a text deny, but only for a rule it names in `vetoes` and
+only when every rule naming that text rule agrees. Or it **could not tell**, and
+the text verdict stands untouched.
+
+Proving absence is an affirmative claim, never a shrug. The analysis must be
+complete, no invocation may be an opaque executor such as `ssh`, `awk`, or
+`npm run`, and every word in a position the rule guards must have resolved. A
+commit message that merely mentions a delete clears all three, so the text rule
+that matched its prose is overturned. An `awk` program clears none of them, so
+it stays blocked: its payload runs code the parser never saw.
+
+When the guarded position itself is unreadable, neither engine can answer and
+the decision goes to a human as `Ask`.
+
+`auditlog` records both opinions in the `shell` field, so the two can be
+compared on real traffic. Run with `structural: "shadow"` to collect that
+comparison without moving any verdict.
 
 **Before you extend this package, read
 [`STRUCTURAL-ENGINE.md`](STRUCTURAL-ENGINE.md).** It records the remaining work

@@ -269,8 +269,55 @@ This example blocks `terraform apply`:
 ] }
 ```
 
+A `deny_exec` rule matches the command text. It also matches the parsed
+arguments, so quoting cannot split a rule apart: `sh -c 'terraform'" apply"`
+still trips the example above.
+
 `zta` write-protects the policy file that it is running under. The agent cannot
 edit the file to loosen its own rules.
+
+Note that a rule set you supply **replaces** that set. A `zta.json` with its own
+`deny_exec` removes every built-in exec rule. Structural rules live under
+`deny_command`, a separate key, so overriding `deny_exec` does not silently
+remove those as well.
+
+### Turn a rule off
+
+Name it. This works for any rule, built-in or your own:
+
+```json
+{ "disable_rules": ["destructive-delete-ast"] }
+```
+
+### Structural analysis
+
+`zta` parses each shell command and applies rules to the parsed arguments, not
+only to the text. That is what lets it block `rm -rf -- /`, which the text rule
+misses, and allow `git commit -m 'do not rm -rf / ever'`, which the text rule
+wrongly blocks.
+
+A command it can parse but cannot read fully, such as `rm -rf "$T"`, is put to
+you as a prompt. Where no one can be asked, the answer is no, never yes. Set
+`--ask deny` or `ZTA_ASK_MODE=deny` to skip the prompt and refuse.
+
+```json
+{ "structural": "shadow" }
+```
+
+`enforce` is the default. `shadow` runs the analysis and records what it would
+have decided in the audit log, changing nothing, which is how you check the
+effect on your own traffic first. `off` skips it. `ZTA_STRUCTURAL` overrides
+this setting.
+
+### Confine deletes to the repo
+
+```json
+{ "restrict_deletes_to_root": true }
+```
+
+Off by default, because `rm -rf /tmp/build-cache` is ordinary in a container and
+in CI. With it on, a recursive delete whose target resolves outside the project
+root is denied.
 
 ### Confine writes to the repo
 

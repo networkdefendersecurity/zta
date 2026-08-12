@@ -36,7 +36,11 @@ type Record struct {
 	Path     string `json:"path,omitempty"`
 	URL      string `json:"url,omitempty"`
 	Tool     string `json:"tool,omitempty"`
-	Decision string `json:"decision"` // "allow" or "block"
+	Decision string `json:"decision"` // "allow", "block", or "ask"
+	// Degraded records that reachability turned an ask into a block. Without
+	// it a prompt nobody could answer is indistinguishable from a policy
+	// denial, and a rise in the first is an operations problem, not an attack.
+	Degraded string `json:"degraded,omitempty"`
 	Control  string `json:"control,omitempty"`
 	Rule     string `json:"rule,omitempty"`
 	PID      int    `json:"pid"`
@@ -63,12 +67,13 @@ func Log(root string, ev *policy.Event, d policy.Decision) {
 		URL:      truncate(ev.URL),
 		Tool:     ev.Tool,
 		Decision: decision(d),
+		Degraded: d.Degraded,
 		Control:  d.Control,
 		Rule:     d.Rule,
 		PID:      os.Getpid(),
 	}
 	if ev.Action == policy.ActionExec {
-		rec.Shell = shellShadow(ev.Command)
+		rec.Shell = shellShadow(d.Shell, d.Structural)
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
@@ -108,12 +113,7 @@ func destination(root string) string {
 	return filepath.Join(root, ".zta", "logs", "audit.jsonl")
 }
 
-func decision(d policy.Decision) string {
-	if d.Allow {
-		return "allow"
-	}
-	return "block"
-}
+func decision(d policy.Decision) string { return d.Outcome.String() }
 
 func truncate(s string) string {
 	if len(s) > maxCommand {

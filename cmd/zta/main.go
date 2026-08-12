@@ -119,7 +119,18 @@ func cmdGuard(args []string) {
 	agentName := fs.String("agent", "claude-code", "coding agent whose protocol to speak")
 	root := fs.String("root", defaultRoot(), "project root used to scope policy-integrity protection")
 	policyFile := fs.String("policy", os.Getenv("ZTA_POLICY"), "optional JSON policy file overriding defaults")
+	askMode := fs.String("ask", askModeDefault(), "how to handle an ask verdict: native | deny")
 	fs.Parse(args)
+
+	// Any unexpected failure must exit 2. Claude Code reads 2 as a block and
+	// treats every other non-zero exit as if it were 0, so a panic that exited
+	// 1 or 3 would let the tool call proceed.
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "zta: internal error, blocking: %v\n", r)
+			os.Exit(2)
+		}
+	}()
 
 	a, ok := adapter.Get(*agentName)
 	if !ok {
@@ -146,9 +157,18 @@ func cmdGuard(args []string) {
 		os.Exit(2)
 	}
 
-	d := engine.Evaluate(pol, ev)
+	d := engine.Evaluate(pol, ev).Resolve(ev, *askMode)
 	auditlog.Log(pol.ProjectRoot, ev, d)
 	os.Exit(a.Respond(os.Stdout, os.Stderr, d))
+}
+
+// askModeDefault reads ZTA_ASK_MODE so an operator can force denials without
+// editing an integrity-protected policy file.
+func askModeDefault() string {
+	if m := os.Getenv("ZTA_ASK_MODE"); m != "" {
+		return m
+	}
+	return policy.AskNative
 }
 
 // cmdRun launches a command in the sandbox tier. The default `shim` backend puts
@@ -243,6 +263,7 @@ func cmdLog(args []string) {
 	noFollow := fs.Bool("no-follow", false, "print recent decisions and exit instead of tailing live")
 	blocked := fs.Bool("blocked", false, "show only blocked decisions")
 	allowed := fs.Bool("allowed", false, "show only allowed decisions")
+	asked := fs.Bool("ask", false, "show only decisions put to a human")
 	n := fs.Int("n", 10, "show the last N matching decisions before following (0 = all)")
 	asJSON := fs.Bool("json", false, "emit raw JSONL instead of the human-readable form")
 	fs.Parse(args)
@@ -253,6 +274,7 @@ func cmdLog(args []string) {
 		Lines:       *n,
 		OnlyBlocked: *blocked,
 		OnlyAllowed: *allowed,
+		OnlyAsk:     *asked,
 		JSON:        *asJSON,
 	})
 	if err != nil {

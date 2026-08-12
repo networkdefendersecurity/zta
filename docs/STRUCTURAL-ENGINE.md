@@ -27,14 +27,28 @@ the command removes the trade.
 
 ## Status
 
-**Done and shipped in v0.5.0.** `internal/shellast` parses a command into the
-list of commands the shell will run. `internal/auditlog` records that list in a
-`shell` field beside the existing decision.
+**The structural rules decide, alongside the text rules.** `internal/shellast`
+parses a command into the list of commands the shell will run, and
+`internal/engine` applies `policy.DenyCommand` rules to that list. A structural
+rule can add a deny the text missed, and can overturn a text deny it
+affirmatively proved wrong. `destructive-delete` and `policy-tamper` are ported.
 
-**The package changes no verdict.** The regex rules still decide everything.
+**Three modes.** `structural` is `enforce` by default. `shadow` runs the rules
+and records both engines' opinions in the audit log without moving a verdict.
+`off` skips them. `ZTA_STRUCTURAL` overrides the policy file, and
+`disable_rules` switches off any rule by name.
 
-**Not started.** Working-directory tracking, path resolution, the `Ask` outcome,
-and porting any rule to a structural predicate.
+**`Ask` exists.** A delete whose target cannot be read, such as `rm -rf "$T"`,
+goes to a human. Where no human is reachable it degrades to a deny, never to an
+allow.
+
+**Also done.** Working-directory tracking through `Event.Cwd`, path resolution
+shared with the file gate in `internal/pathgate`, redirect targets reaching the
+write checks, and fuzzing of both the parser and the two engines against each
+other.
+
+**Not started.** Tracking `cd` across statements within one command, and a
+PowerShell parser. Both stay deliberate gaps; see the last two sections.
 
 ## What the work proved
 

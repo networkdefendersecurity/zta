@@ -32,6 +32,7 @@ type payload struct {
 	ToolName  string         `json:"toolName"`
 	ToolArgs  map[string]any `json:"toolArgs"`
 	SessionID string         `json:"sessionId"`
+	Cwd       string         `json:"cwd"`
 }
 
 func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
@@ -73,17 +74,26 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 		return nil, adapter.ErrPassthrough
 	}
 	ev.Session = in.SessionID
+	// Shell stays unknown for the exec branch: the tool name is matched by
+	// substring across several shells, and Copilot runs on Windows too.
+	ev.Cwd = in.Cwd
 	return ev, nil
 }
 
 func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
-	if d.Allow {
+	if d.Permitted() {
 		fmt.Fprintln(stdout, `{"permissionDecision":"allow"}`)
 		return 0
 	}
-	msg := fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason)
-	out, _ := json.Marshal(map[string]string{"permissionDecision": "deny", "permissionDecisionReason": msg})
+	verdict, msg := "deny", fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason)
+	if d.Outcome == policy.OutcomeAsk {
+		verdict, msg = "ask", fmt.Sprintf("zta: [%s/%s] %s", d.Control, d.Rule, d.Reason)
+	}
+	out, _ := json.Marshal(map[string]string{"permissionDecision": verdict, "permissionDecisionReason": msg})
 	fmt.Fprintln(stdout, string(out))
+	if verdict == "ask" {
+		return 0
+	}
 	return 2
 }
 

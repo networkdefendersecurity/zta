@@ -1,8 +1,7 @@
 package auditlog
 
 import (
-	"strings"
-
+	"github.com/networkdefendersecurity/zta/internal/policy"
 	"github.com/networkdefendersecurity/zta/internal/shellast"
 )
 
@@ -34,19 +33,34 @@ type ShellShadow struct {
 	// Truncated is set when a resource cap stopped the walk, meaning the
 	// invocation list is incomplete.
 	Truncated string `json:"truncated,omitempty"`
+
+	// RegexRules, StructuralRules and WouldVeto record what each engine
+	// concluded. Recording only the rule that won can measure denials the
+	// structural rules added, but never the ones they would remove, and the
+	// removals are the direction that needs review before enforcing.
+	RegexRules      []string `json:"regex_rules,omitempty"`
+	StructuralRules []string `json:"structural_rules,omitempty"`
+	ArgvRules       []string `json:"argv_rules,omitempty"`
+	WouldVeto       string   `json:"would_veto,omitempty"`
 }
 
-// shellShadow normalizes a shell command for the audit log. It returns nil for
-// an empty command so non-exec records stay unchanged.
-func shellShadow(command string) *ShellShadow {
-	if strings.TrimSpace(command) == "" {
+// shellShadow renders the engine's structural analysis for the audit log.
+//
+// It does not parse. The analysis is the one the engine reached its verdict
+// with, handed over on the Decision, so the record describes the reasoning that
+// actually happened rather than a second pass run afterwards. Returns nil when
+// there is nothing to describe, so non-exec records stay unchanged.
+func shellShadow(res *shellast.Result, rep *policy.StructuralReport) *ShellShadow {
+	if res == nil {
 		return nil
 	}
-	res, err := shellast.Parse(command)
-	if err != nil {
-		return &ShellShadow{ParseError: truncateTo(err.Error(), maxShadowChars)}
+	if res.ParseError != "" {
+		sh := &ShellShadow{ParseError: truncateTo(res.ParseError, maxShadowChars)}
+		applyReport(sh, rep)
+		return sh
 	}
 	sh := &ShellShadow{}
+	defer applyReport(sh, rep)
 	if res.Truncated {
 		sh.Truncated = res.TruncReason
 	}
@@ -66,6 +80,17 @@ func shellShadow(command string) *ShellShadow {
 		}
 	}
 	return sh
+}
+
+// applyReport copies both engines' opinions onto the record.
+func applyReport(sh *ShellShadow, rep *policy.StructuralReport) {
+	if rep == nil {
+		return
+	}
+	sh.RegexRules = rep.RegexRules
+	sh.StructuralRules = rep.StructuralRules
+	sh.ArgvRules = rep.ArgvRules
+	sh.WouldVeto = rep.WouldVeto
 }
 
 func truncateTo(s string, n int) string {

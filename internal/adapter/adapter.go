@@ -39,7 +39,10 @@ func ClaudeStyleEvent(agent, toolName string, toolInput map[string]any) (*policy
 	ev := &policy.Event{Agent: agent}
 	switch toolName {
 	case "Bash":
-		ev.Action, ev.Command = policy.ActionExec, get("command")
+		// The Bash tool contract is a POSIX shell on every platform these
+		// agents run on, including Windows, where they use a bundled bash
+		// rather than PowerShell.
+		ev.Action, ev.Command, ev.Shell = policy.ActionExec, get("command"), "posix"
 	case "Read":
 		ev.Action, ev.Path = policy.ActionFileRead, get("file_path")
 	case "Write":

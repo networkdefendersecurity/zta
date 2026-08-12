@@ -72,10 +72,19 @@ func commandString(name string, args []string) string {
 }
 
 // invocationEvent builds the normalized exec event for an intercepted command.
+//
+// Argv carries the real argument vector. The shim intercepts an execve, so it
+// knows argv exactly, and Command is a lossy reconstruction of it: joining on
+// spaces discards quoting, which both invents shell metacharacters that were
+// literal arguments and merges arguments that were separate. Command is kept
+// because the regex rules match a string, but a structural check must prefer
+// Argv and never re-derive it from Command.
 func invocationEvent(name string, args []string) *policy.Event {
 	return &policy.Event{
 		Action:  policy.ActionExec,
 		Command: commandString(name, args),
+		Argv:    append([]string{name}, args...),
+		Shell:   "posix",
 		Agent:   "sandbox",
 	}
 }

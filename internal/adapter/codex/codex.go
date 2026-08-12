@@ -25,9 +25,11 @@ type Adapter struct{}
 func (Adapter) Name() string { return "codex" }
 
 type payload struct {
-	ToolName  string         `json:"tool_name"`
-	ToolInput map[string]any `json:"tool_input"`
-	SessionID string         `json:"session_id"`
+	ToolName       string         `json:"tool_name"`
+	ToolInput      map[string]any `json:"tool_input"`
+	SessionID      string         `json:"session_id"`
+	Cwd            string         `json:"cwd"`
+	PermissionMode string         `json:"permission_mode"`
 }
 
 func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
@@ -40,22 +42,39 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 		// patch text as write content (so secret-in-code rules still apply)
 		// rather than guessing a file_path key.
 		if patch := firstString(in.ToolInput, "input", "patch", "content"); patch != "" {
-			return &policy.Event{Agent: "codex", Action: policy.ActionFileWrite, Content: patch, Session: in.SessionID}, nil
+			return &policy.Event{
+				Agent:          "codex",
+				Action:         policy.ActionFileWrite,
+				Content:        patch,
+				Session:        in.SessionID,
+				Cwd:            in.Cwd,
+				PermissionMode: in.PermissionMode,
+			}, nil
 		}
 		return nil, adapter.ErrPassthrough
 	}
 	ev, err := adapter.ClaudeStyleEvent("codex", in.ToolName, in.ToolInput)
 	if ev != nil {
 		ev.Session = in.SessionID
+		ev.Cwd = in.Cwd
+		ev.PermissionMode = in.PermissionMode
 	}
 	return ev, err
 }
 
+// Respond emits the verdict. Codex's hook protocol has no third state: it
+// reads an exit code and stderr, and nothing else. An Ask therefore denies
+// here rather than degrading to an allow, so making a command unreadable can
+// never be a way to get it run.
 func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
-	if d.Allow {
+	if d.Permitted() {
 		return 0
 	}
-	fmt.Fprintf(stderr, "zta: blocked by policy [%s/%s]: %s\n", d.Control, d.Rule, d.Reason)
+	label := "blocked by policy"
+	if d.Outcome == policy.OutcomeAsk {
+		label = "blocked (needs review; this agent cannot prompt)"
+	}
+	fmt.Fprintf(stderr, "zta: %s [%s/%s]: %s\n", label, d.Control, d.Rule, d.Reason)
 	return 2
 }
 

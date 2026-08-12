@@ -1,21 +1,15 @@
 // Package pathgate canonicalizes a filesystem path and decides whether policy
 // permits reading or writing it.
 //
-// It exists because more than one gate asks that question. The file gate asks
-// it about a declared tool call. The shell gate asks it about a redirect target
-// and a command operand. The MCP gate will ask it too. Each gate holding its
-// own copy of the answer is how a bypass moves next door rather than closing:
-// fix the traversal check in one place and the other still resolves `../`
-// against the wrong directory.
+// More than one gate asks that question: the file gate about a declared tool
+// call, the shell gate about a redirect target and a command operand. Each
+// holding its own copy of the answer is how a bypass moves next door rather
+// than closing, so the shared unit is the whole check sequence and not only the
+// canonicalizer.
 //
-// So the shared unit here is the whole sequence, not only the canonicalizer.
-// CheckRead and CheckWrite run exactly the checks the file gate runs, in
-// exactly its order, and every caller gets the same verdict for the same path.
-//
-// Callers pass a raw path. Resolution happens inside, on purpose: WithinProject
-// treats a relative path as in-tree, which is fail-closed for a deny-list
-// caller and fail-open for an allow-list caller, so a caller that forgets to
-// resolve first opens a hole. Making that impossible is worth the repeated work.
+// Callers pass a raw path and resolution happens inside, on purpose.
+// WithinProject treats a relative path as in-tree, which is fail-open for an
+// allow-list caller, so a caller that forgets to resolve first opens a hole.
 package pathgate
 
 import (
@@ -47,14 +41,13 @@ func CheckWrite(p *policy.Policy, rawPath, base, root string) (policy.Decision, 
 	return outsideRoot(p, path, resolvedRoot)
 }
 
-// CheckProtected asks whether this path is protected by identity: it is a
-// secret, a denied path, an integrity-protected file, or the active policy
-// file. It deliberately leaves out the RestrictWritesToRoot confinement check.
+// CheckProtected asks whether this path is protected by identity: a secret, a
+// denied path, an integrity-protected file, or the active policy file.
 //
-// The two questions are separate policy. "Is this file protected" is always on.
-// "May writes leave the project tree" is opt-in, and deletes have their own
-// opt-in (RestrictDeletesToRoot), so a command rule asking about an operand
-// must not pick up the write flag's confinement by accident.
+// It leaves out the RestrictWritesToRoot confinement check, because that is
+// separate policy. Protection is always on; confinement is opt-in, and deletes
+// have their own opt-in, so a command rule asking about an operand must not
+// pick up the write flag's setting by accident.
 func CheckProtected(p *policy.Policy, rawPath, base, root string) (policy.Decision, bool) {
 	path, resolvedRoot := resolve(rawPath, base, root)
 	if d, blocked := checkReadResolved(p, path); blocked {
@@ -131,17 +124,15 @@ func protectedWrite(p *policy.Policy, path, root string) (policy.Decision, bool)
 	return policy.Decision{}, false
 }
 
-// policyFileTamper blocks writes to the JSON policy file currently in effect
-// (PolicyPath, set from --policy/ZTA_POLICY). Without this, an agent could
-// edit the very file that defines what it is allowed to do — e.g. adding
-// itself to AllowMCP — and have the change take effect on its next tool call,
-// since the guard reloads the policy fresh on every invocation; nothing
-// caches the file it was launched with. Unlike protectedWrite, this check is
-// not scoped to the project root: the policy file is the trust anchor no
-// matter where it lives, and ProtectWrite's `.claude/`/`.zta/` patterns only
-// catch it when it happens to sit in one of those directories — a bare
-// `zta.json` at the project root, the common case `zta init --policy`
-// scaffolds, does not match either pattern.
+// policyFileTamper blocks writes to the policy file currently in effect. The
+// guard reloads policy on every invocation and caches nothing, so an agent that
+// edited the file defining its own limits would be under the new rules on its
+// next tool call.
+//
+// Unlike protectedWrite this is not scoped to the project root: the active
+// policy file is the trust anchor wherever it lives, and ProtectWrite's
+// patterns only catch it when it happens to sit in a `.claude/` or `.zta/`
+// directory. A bare `zta.json`, which `zta init --policy` scaffolds, does not.
 func policyFileTamper(p *policy.Policy, path string) (policy.Decision, bool) {
 	if p.PolicyPath == "" || path == "" {
 		return policy.Decision{}, false
@@ -160,12 +151,11 @@ func policyFileTamper(p *policy.Policy, path string) (policy.Decision, bool) {
 // outsideRoot blocks writes whose destination resolves outside the project
 // root, when the repo has opted into RestrictWritesToRoot. This is the one
 // allow-list check in the engine: the project tree is permitted and everything
-// else is denied unless an AllowWriteOutside rule names it.
+// else denied unless an AllowWriteOutside rule names it.
 //
-// Coverage is bounded by what reaches the engine as a write. Writes performed
-// inside a shell command are seen only as exec text, and adapters that carry no
-// destination path (Codex apply_patch) produce no path to check. See "Honest
-// limits" in the README.
+// Coverage is bounded by what reaches the engine carrying a path. Shell
+// redirects do now, but an adapter with no destination path (Codex apply_patch)
+// still produces nothing to check. See "Honest limits" in the README.
 func outsideRoot(p *policy.Policy, path, root string) (policy.Decision, bool) {
 	if !p.RestrictWritesToRoot {
 		return policy.Decision{}, false

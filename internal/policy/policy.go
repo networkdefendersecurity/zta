@@ -36,38 +36,27 @@ type Event struct {
 	Agent   string // originating agent, e.g. "claude-code"
 	Session string // agent session id, for log attribution (optional)
 
-	// Cwd is the directory the agent is working in. A relative path resolves
-	// against it, and against ProjectRoot only when it is empty. Without it a
-	// relative path is resolved against the wrong directory once the agent has
-	// changed directory, which is wrong in both directions: an escape can land
-	// inside the root, and an in-tree path can land outside it.
+	// Cwd is the directory the agent is working in, and what a relative path
+	// resolves against; ProjectRoot is the fallback. Resolving against the root
+	// once the agent has changed directory is wrong in both directions: an
+	// escape can land inside the root and an in-tree path outside it.
 	Cwd string
 
-	// Argv is the exact argument vector, when the caller has one. The sandbox
-	// shim intercepts a real execve and therefore knows argv exactly; rebuilding
-	// a command string from it and re-parsing that string only loses quoting.
-	// Empty for hook-tier events, which never see argv.
-	Argv []string
-
-	// Shell names the language of Command: "posix", "powershell", or "" when
-	// unknown. The parser handles POSIX shells only, so it must contribute
-	// nothing in either direction for anything else. Parsing PowerShell as
-	// POSIX would produce a confident answer about a language it cannot read.
+	// Shell is the language of Command: "posix", "powershell", or "" when the
+	// adapter could not tell. Only POSIX is parsed, so anything else must
+	// contribute nothing rather than a confident answer about a language the
+	// parser cannot read.
 	Shell string
 
-	// PermissionMode is the agent's current permission mode, e.g.
-	// "bypassPermissions". It reports whether a human is reachable, which
-	// decides whether an Ask outcome can be honored or must degrade to a deny.
+	// PermissionMode is the agent's permission mode, e.g. "bypassPermissions".
+	// It reports whether a human is reachable, which decides whether an Ask can
+	// be honored or must degrade to a deny.
 	PermissionMode string
 }
 
-// Outcome is the engine's verdict. Deny is the zero value.
-//
-// That choice carries the safety of the type. A Decision nobody filled in
-// denies, so a forgotten branch or a zero-valued struct refuses rather than
-// permits. It is the same reason shellast.Unresolved is zero. Two booleans
-// would make four states, one of which (allow and ask together) is illegal, so
-// this is one enum instead.
+// Outcome is the engine's verdict. Deny is the zero value, so a Decision nobody
+// filled in refuses; it is the same reason shellast.Unresolved is zero. One
+// enum rather than two booleans, which would make an illegal fourth state.
 type Outcome int
 
 const (
@@ -139,11 +128,7 @@ type Rule struct {
 func (r *Rule) Match(s string) bool { return r.re != nil && r.re.MatchString(s) }
 
 // MatchAny returns the first rule in the set that matches s, or nil. An empty
-// subject never matches.
-//
-// This lives here rather than in one gate because more than one gate asks the
-// question. A second copy is how two gates start answering it differently, and
-// a divergence between gates moves a bypass next door rather than closing it.
+// subject never matches. It lives here because more than one gate asks.
 func MatchAny(rules []*Rule, s string) *Rule {
 	if s == "" {
 		return nil
@@ -216,13 +201,9 @@ type Policy struct {
 	ProjectRoot string `json:"-"`
 
 	// PolicyPath is the absolute path of the JSON policy file currently in
-	// effect (the file --policy/ZTA_POLICY pointed Load at), or "" when
-	// running on compiled-in defaults. Set at runtime, never serialized. The
-	// engine uses it to protect the file a repo is trusting from being
-	// rewritten by the very agent it constrains — e.g. an agent editing its
-	// own AllowMCP to grant itself an MCP server. Unlike ProjectRoot, it is
-	// not scoped to any directory: the active policy file is the trust
-	// anchor no matter where it lives.
+	// effect (the file --policy/ZTA_POLICY pointed Load at), or "" when running
+	// on compiled-in defaults. Set at runtime, never serialized. The engine
+	// protects it from the agent it constrains; see pathgate.policyFileTamper.
 	PolicyPath string `json:"-"`
 }
 

@@ -123,17 +123,14 @@ func Default() *Policy {
 				Name:    "destructive-delete-ast",
 				Control: "AC-01",
 				Reason:  "destructive recursive delete (rm -rf of a broad path)",
-				// The structural twin of destructive-delete. It matches the same
+				// The structural twin of destructive-delete, matching the same
 				// idea deliberately: a recursive delete of a broad target. What
-				// it adds is not a wider net but a correct reading of the text.
-				// The regex form is defeated by an end-of-options `--`, by
-				// putting the operand before the flags, by ANSI-C quoting, and
-				// by splicing quotes into the command name or the operand. None
-				// of those survive a parse.
-				//
-				// It can also overturn that rule. `git commit -m 'do not rm -rf
-				// / ever'` matches the text and is not a delete, and the parse
-				// proves it: no invocation is a delete at all. See Vetoes.
+				// it adds is a correct reading, not a wider net. The text form
+				// is defeated by an end-of-options `--`, by the operand coming
+				// before the flags, by ANSI-C quoting, and by quotes spliced
+				// into the command name or the operand. A parse sees through
+				// all of them, and can also prove the text form wrong when a
+				// commit message merely mentions a delete. See Vetoes.
 				Command:     []string{"rm", "rmdir"},
 				AnyFlag:     []string{"-r", "-R", "-f", "--recursive", "--force"},
 				BroadTarget: true,
@@ -145,18 +142,13 @@ func Default() *Policy {
 				Name:    "policy-tamper-ast",
 				Control: "IR-01",
 				Reason:  "tampering with the integrity-protected policy directory",
-				// The structural twin of policy-tamper, which is wrong in both
-				// directions. Its verb list has no word boundary, so `dd`
-				// matches inside `add`, and its `[^|;&]*` bridges arbitrary
-				// prose to reach a `.claude/` mentioned later in the same line.
-				// A commit message about the policy directory is blocked, and
-				// so is `grep -r install .claude/`, which only reads.
-				//
-				// Here the verb is argv[0] and the target is an operand, so
-				// prose cannot reach either. OperandWrites asks the file gate
-				// rather than restating its patterns, which is also what scopes
-				// the answer to this repo: a `.zta/` directory somewhere else
-				// on disk is not this project's policy.
+				// The structural twin of policy-tamper, which is wrong both
+				// ways: its verb list has no word boundary, so `dd` matches
+				// inside `add`, and its `[^|;&]*` bridges prose to a `.claude/`
+				// mentioned later on the line. Here the verb is argv[0] and the
+				// target is an operand, so prose reaches neither. OperandWrites
+				// asks the file gate instead of restating its patterns, which
+				// is also what scopes the answer to this repo.
 				Command: []string{
 					"rm", "mv", "cp", "chmod", "chown", "truncate",
 					"tee", "dd", "ln", "install",

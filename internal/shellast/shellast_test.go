@@ -28,6 +28,25 @@ func findRM(r *Result, operand string) bool {
 	return false
 }
 
+// Describe renders a whole Result on one line. Test failures print it so the
+// parse that produced them is visible in the output.
+func Describe(r *Result) string {
+	if r == nil {
+		return ""
+	}
+	var b strings.Builder
+	for i, in := range r.Invocations {
+		if i > 0 {
+			b.WriteString(" ; ")
+		}
+		fmt.Fprintf(&b, "[%s]%s", in.Origin, in.String())
+	}
+	if r.Truncated {
+		fmt.Fprintf(&b, " (truncated: %s)", r.TruncReason)
+	}
+	return b.String()
+}
+
 func mustParse(t *testing.T, src string) *Result {
 	t.Helper()
 	r, err := Parse(src)

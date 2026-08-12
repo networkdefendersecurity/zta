@@ -849,21 +849,3 @@ func globReason(lit string) string {
 	}
 	return ""
 }
-
-// Describe renders a Result for the audit log.
-func Describe(r *Result) string {
-	if r == nil {
-		return ""
-	}
-	var b strings.Builder
-	for i, in := range r.Invocations {
-		if i > 0 {
-			b.WriteString(" ; ")
-		}
-		fmt.Fprintf(&b, "[%s]%s", in.Origin, in.String())
-	}
-	if r.Truncated {
-		fmt.Fprintf(&b, " (truncated: %s)", r.TruncReason)
-	}
-	return b.String()
-}

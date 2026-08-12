@@ -10,23 +10,14 @@ import (
 	"github.com/networkdefendersecurity/zta/internal/shellast"
 )
 
-// argvUnion matches the text rules against each invocation's joined resolved
-// argv, in addition to the raw command text.
+// argvUnion matches the text rules against each invocation's joined argv, so a
+// multi-token user rule survives quoting: `sh -c 'terraform'" apply"` still
+// trips `terraform[[:space:]]+apply`.
 //
-// This is what keeps an existing user rule working through quoting. The
-// README's own example, `terraform[[:space:]]+apply`, matches a command string,
-// and splicing a quote between the two words defeats it while the command still
-// runs. Joining the parsed argv puts the words back together.
-//
-// Union only. A match here adds a deny and can never remove one, because
-// joining argv back into a string reintroduces exactly the code/data confusion
-// this package exists to remove: `git commit -m "terraform apply is scary"`
-// joins to text that matches. That is tolerable only because the raw command
-// already matches it too, so no new false positive appears.
-//
-// A rule some structural rule vetoed is skipped, or the two would fight: the
-// commit message above joins back into text destructive-delete matches, which
-// is the false positive the veto just cleared.
+// It may only add a deny. Joining argv back into a string reintroduces the
+// code/data confusion parsing removes, and is tolerable only because the raw
+// command is matched against the same rules anyway. Vetoed rules are skipped,
+// or a cleared false positive would come straight back through the join.
 func argvUnion(p *policy.Policy, res *shellast.Result, vetoed map[string]bool) *policy.Rule {
 	if res == nil {
 		return nil
@@ -46,16 +37,10 @@ func argvUnion(p *policy.Policy, res *shellast.Result, vetoed map[string]bool) *
 	return nil
 }
 
-// structuralApplies reports whether the parse can be trusted to describe this
-// command's language.
-//
-// The analyzer reads POSIX shell. "posix" is declared by the Bash tool and the
-// sandbox shim. "" means the adapter could not tell, which happens for Cursor's
-// beforeShellExecution and Copilot's exec branch: those carry whatever shell
-// the platform provides. Off Windows there is no PowerShell to confuse a POSIX
-// parse with, so "" is POSIX in practice. On Windows the ambiguity is real, and
-// a wrong parse could feed the veto, which is the one direction that turns a
-// block into an allow. So Windows plus an undeclared shell gets nothing.
+// structuralApplies reports whether a POSIX parse describes this command's
+// language. An empty Shell means the adapter could not tell, which off Windows
+// still means POSIX. On Windows it could be PowerShell, and a wrong parse there
+// could feed the veto, the one direction that turns a block into an allow.
 func structuralApplies(e *policy.Event) bool {
 	switch e.Shell {
 	case "posix":
@@ -74,12 +59,11 @@ type structuralVerdict struct {
 	// Vetoes names the DenyExec rules every claiming rule proved clean, so the
 	// deny may be overturned.
 	Vetoes map[string]bool
-	// Ask names the rules that guard this command but could not read the
-	// position they guard, e.g. `rm -rf "$T"`. The target may well be the
-	// dangerous one, and no analysis will ever say. A human decides.
-	Ask []*policy.CommandRule
-	// AskWhy is why the guarded position was unreadable, e.g. param-expansion.
-	// A rise in one reason is an attack signal rather than noise.
+	// Ask is a rule that guards this command but could not read the position
+	// it guards, e.g. `rm -rf "$T"`. The target may well be the dangerous one,
+	// and no analysis will ever say, so a human decides. AskWhy is why it was
+	// unreadable; a rise in one reason is a signal rather than noise.
+	Ask    *policy.CommandRule
 	AskWhy string
 	// Redirect is a blocking decision from a write redirect, e.g. a shell
 	// command writing to a path the file gate would refuse.
@@ -90,16 +74,10 @@ type structuralVerdict struct {
 	ArgvHit *policy.Rule
 }
 
-// redirectWrite checks every write redirect against the same path rules a
-// declared write tool call reaches.
-//
-// A redirect is a write that never appears in argv, so `echo x > /etc/hosts`
-// has always been exec text to this engine and nothing else. Routing it through
-// pathgate is what closes that, and using pathgate rather than a second copy of
-// the checks is what keeps the shell gate and the file gate from drifting.
-//
-// Only a resolved target is checked. An unresolved one cannot be canonicalized,
-// and guessing a path is how a wrong deny or a wrong allow gets made.
+// redirectWrite checks every write redirect against the path rules a declared
+// write reaches. A redirect never appears in argv, so `echo x > /etc/hosts` was
+// otherwise just exec text. Only a resolved target is checked: an unresolved
+// one cannot be canonicalized, and guessing a path makes a wrong verdict.
 func redirectWrite(p *policy.Policy, e *policy.Event, res *shellast.Result) *policy.Decision {
 	if res == nil {
 		return nil
@@ -149,11 +127,8 @@ func evalStructural(p *policy.Policy, e *policy.Event, res *shellast.Result) str
 		case policy.ProofViolated:
 			v.Violated = append(v.Violated, r)
 		case policy.ProofUnknown:
-			if why != "" {
-				v.Ask = append(v.Ask, r)
-				if v.AskWhy == "" {
-					v.AskWhy = why
-				}
+			if why != "" && v.Ask == nil {
+				v.Ask, v.AskWhy = r, why
 			}
 		}
 	}
@@ -167,17 +142,17 @@ func evalStructural(p *policy.Policy, e *policy.Event, res *shellast.Result) str
 	return v
 }
 
-// prove decides what the rule established about the command.
+// prove decides what the rule established about the command, and why it could
+// not decide when that is the answer.
 //
 // ProofClean is an affirmative finding, not an absence of complaint: every
-// invocation was readable, and none of them is the thing this rule guards
-// against. An unresolved word only blocks the proof when it sits in a position
-// this rule cares about. That is what lets `git commit -m "$MSG"` come back
-// clean while `rm -rf "$T"` comes back unknown.
-// It returns the proof and, when the proof is unknown because the rule's own
-// guarded position was unreadable, the reason. That reason is what turns a
-// shrug into a question: `rm -rf "$T"` is a delete whose target nobody can
-// read, which is a decision for a human, while `npm run build` is merely opaque
+// invocation was readable and none is the thing this rule guards against. An
+// unresolved word blocks the proof only in a position the rule cares about,
+// which is what lets `git commit -m "$MSG"` come back clean.
+//
+// The reason is set only when that guarded position was itself unreadable, and
+// it is what separates a question from a shrug. `rm -rf "$T"` is a delete whose
+// target nobody can read, so a human decides; `npm run build` is merely opaque,
 // and prompting on it would train people to click through.
 func prove(p *policy.Policy, r *policy.CommandRule, res *shellast.Result, base, root string) (policy.Proof, string) {
 	// A truncated walk or a failed parse describes only part of the command,
@@ -251,13 +226,10 @@ var opaqueAlways = map[string]bool{
 }
 
 // opaqueExecutor reports whether this invocation can run something the analyzer
-// never saw. A rule cannot prove its condition absent from a command that hides
-// half of itself.
-//
-// Some commands are only opaque in a particular form. `git commit -m …` is
-// readable; `git -c core.pager=…` runs an arbitrary command. Distinguishing
-// them is what keeps the veto useful: treating every git invocation as opaque
-// would leave the commit-message false positive unfixed.
+// never saw. No rule can prove its condition absent from a command that hides
+// half of itself. Some commands are opaque only in a particular form, and the
+// distinction is what keeps the veto useful: `git -c core.pager=…` runs an
+// arbitrary command, while `git commit -m …` is exactly what it looks like.
 func opaqueExecutor(in shellast.Invocation) bool {
 	name, ok := in.Name()
 	if !ok {

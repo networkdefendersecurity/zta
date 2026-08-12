@@ -2,10 +2,8 @@
 // returns a verdict. It is pure and agent-agnostic: all agent-specific parsing
 // happens in adapters before this point. Default verdict is allow; rules block.
 //
-// Path canonicalization and the path checks live in internal/pathgate, because
-// the shell gate needs the same answers for a redirect target as the file gate
-// needs for a declared write. Two copies of that logic is how a bypass moves
-// next door instead of closing.
+// Path canonicalization and the path checks live in internal/pathgate, shared
+// with the shell gate.
 package engine
 
 import (
@@ -54,20 +52,15 @@ func Evaluate(p *policy.Policy, e *policy.Event) policy.Decision {
 
 // evalExec decides an exec event and attaches the structural analysis it saw.
 //
-// The command is parsed exactly once per event, here. The audit log reads the
-// analysis off the Decision rather than parsing again, so the record describes
-// the reasoning that produced the verdict. Two independent parses can differ
-// as soon as their limits or inputs diverge, and the log would then describe an
-// analysis that never happened.
+// The command is parsed once, here. The audit log reads that analysis off the
+// Decision rather than parsing again, so the record describes the reasoning
+// that produced the verdict; two independent parses can diverge, and the log
+// would then describe an analysis that never happened.
 //
-// A parse error never denies on its own. The text rules still decide in that
-// case, so failing closed here would refuse commands over a disagreement
-// between this parser and the real shell while buying no enforcement.
+// A parse error never denies on its own. Parse records it on the Result, and
+// prove() gates on Result.Complete, so a disagreement between this parser and
+// the real shell leaves the text verdict standing rather than refusing.
 func evalExec(p *policy.Policy, e *policy.Event) policy.Decision {
-	// The error is deliberately not propagated. Parse records it on the Result
-	// as ParseError, and the regex rules are the ones enforcing, so a parser
-	// disagreement must not deny by itself. prove() gates on Result.Complete
-	// instead, which is what keeps a failed parse from vetoing anything.
 	res, _ := shellast.Parse(e.Command)
 
 	regexHit, blocked := matchSet(p.DenyExec, e.Command)
@@ -113,13 +106,12 @@ func evalExec(p *policy.Policy, e *policy.Event) policy.Decision {
 		// A rule guards this command and could not read the position it
 		// guards. Neither engine can answer, so a human does. This is what
 		// `rm -rf "$T"` reaches, and it is the only path to Ask.
-		case len(sv.Ask) > 0:
-			r := sv.Ask[0]
+		case sv.Ask != nil:
 			d = policy.Decision{
 				Outcome: policy.OutcomeAsk,
-				Rule:    r.Name,
-				Control: r.Control,
-				Reason:  r.Reason + " (target unreadable: " + sv.AskWhy + ")",
+				Rule:    sv.Ask.Name,
+				Control: sv.Ask.Control,
+				Reason:  sv.Ask.Reason + " (target unreadable: " + sv.AskWhy + ")",
 			}
 		}
 	}

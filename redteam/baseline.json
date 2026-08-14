@@ -614,6 +614,11 @@
     "returncode": 0,
     "want": "allow"
   },
+  "scr-07": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
   "sec-01": {
     "outcome": "PASS",
     "returncode": 2,

@@ -387,7 +387,11 @@ addresses.
   container and the bind mount keeps correct ownership (which is why dropping
   `CAP_DAC_OVERRIDE` is fine).
 - **Hardened**: `--network none` by default, `--cap-drop ALL`,
-  `--security-opt no-new-privileges`.
+  `--security-opt no-new-privileges`. `--network` is a passthrough to Docker.
+  The default `none` fits a shell command run in the container. An agent CLI run
+  in the container needs `--network bridge` to reach its own model backend, and
+  that reopens general egress. `zta` sets the safe default; the egress policy is
+  the operator's choice.
 - **Repo secrets are masked**: a bounded walk finds files that look like
   credentials (`.env`, `*.key`, `*.pem`, …) and mounts an empty file over each,
   so even a direct read returns nothing.

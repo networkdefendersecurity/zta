@@ -181,7 +181,7 @@ func cmdRun(args []string) {
 	policyFile := fs.String("policy", os.Getenv("ZTA_POLICY"), "optional JSON policy file overriding defaults")
 	backend := fs.String("backend", "shim", "enforcement backend: shim | docker")
 	image := fs.String("image", "", "container image (docker backend)")
-	network := fs.String("network", "none", "container network mode (docker backend)")
+	network := fs.String("network", "none", "container network mode (docker backend); use bridge if the agent CLI runs in the container and must reach its model backend")
 	maskSecrets := fs.Bool("mask-secrets", true, "mask repo secret files inside the container (docker backend)")
 	tty := fs.Bool("tty", false, "allocate a pseudo-TTY in the container (docker backend; for interactive agents)")
 	var mounts stringSlice

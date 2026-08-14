@@ -181,6 +181,36 @@ You can wire `zta` in three ways:
 
 Container example: `zta run --backend=docker --image=node:20 -- claude`
 
+### Container mode blocks the network by default
+
+Container mode sets `--network none`. This isolates two different things, and
+they need different network settings. Choose the one that matches your case.
+
+1. **You run the agent CLI inside the container** (the example above runs
+   `claude` there). The agent CLI must reach its model backend, such as
+   `api.anthropic.com`, on every turn. With `--network none` the first API call
+   fails. Add `--network bridge` so the agent can reach its backend:
+
+   ```bash
+   zta run --backend=docker --image=node:20 --network bridge -- claude
+   ```
+
+   `--network bridge` opens general outbound network. A hostile or
+   prompt-injected agent can then send data to any host. The repository is
+   mounted at `/workspace`, so this includes the code you gave the agent. Use
+   this mode when you accept that risk for the agent process.
+
+2. **You run only a shell command inside the container**, and the agent CLI runs
+   on the host. Keep the default `--network none`. The command cannot reach the
+   network at all. This is the strongest containment.
+
+The default stays `none` on purpose. A blocked network fails loud and safe. An
+open network fails silent and unsafe. See [Honest limits](#honest-limits).
+
+The container network is your infrastructure choice. `zta` sets a safe default
+and passes `--network` straight to Docker. It does not decide your egress
+policy for you.
+
 ---
 
 ## Everyday use
@@ -361,10 +391,13 @@ what it does not do.
   and Copilot all do today.
 - **Web-fetch gating covers SSRF shapes only.** It blocks metadata endpoints,
   internal addresses, and non-web schemes. It does not block exfiltration to an
-  arbitrary public host. No reliable signal exists for that, so Docker mode and
-  `--network none` handle it. `zta` also sees only the tool calls the agent
-  declares. A raw socket opened inside a `Bash` command is the shell guard's
-  job.
+  arbitrary public host. No reliable signal exists for that, so Docker mode with
+  `--network none` handles it. This works for a shell command run in the
+  container. It cannot apply to an agent CLI running in the container, because
+  that process needs `--network bridge` to reach its own model backend. See
+  [Container mode blocks the network by default](#container-mode-blocks-the-network-by-default).
+  `zta` also sees only the tool calls the agent declares. A raw socket opened
+  inside a `Bash` command is the shell guard's job.
 - **`restrict_writes_to_root` covers declared writes and shell redirects.** A
   redirect such as `echo x > ~/.bashrc` now reaches the same checks a `Write`
   does. Codex `apply_patch` still carries no destination path, so nothing

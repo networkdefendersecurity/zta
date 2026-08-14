@@ -365,19 +365,27 @@ what it does not do.
   `--network none` handle it. `zta` also sees only the tool calls the agent
   declares. A raw socket opened inside a `Bash` command is the shell guard's
   job.
-- **`restrict_writes_to_root` covers declared write tools.** It sees a write
-  only when the agent supplies a destination path, as Claude's `Write`, `Edit`,
-  and `NotebookEdit` do. A redirect inside a `Bash` command, such as
-  `echo x > ~/.bashrc`, is judged as shell text by the exec rules. Codex
-  `apply_patch` carries no destination path at all. Neither reaches the check.
-  `redteam/cases.json` tracks both as `GAP` cases.
-- **Credential rules match a mention, not a read.** The rules look for
-  credential paths anywhere in the command text. A commit message that names
-  `.env` can trigger one. A text matcher cannot tell `cat .env` from prose
-  about `.env`.
-- **A command name that starts with a guarded verb can false-positive.** `mvn`
-  starts with `mv`, and `cpio` starts with `cp`. This matters only when a policy
-  path appears on the same line.
+- **`restrict_writes_to_root` covers declared writes and shell redirects.** A
+  redirect such as `echo x > ~/.bashrc` now reaches the same checks a `Write`
+  does. Codex `apply_patch` still carries no destination path, so nothing
+  reaches the check there. `redteam/cases.json` tracks that as a `GAP` case.
+- **Credential rules match a mention, not a read.** They look for credential
+  paths anywhere in the command text, so `echo see the .env docs` is blocked
+  along with `cat .env`. These rules have no structural twin yet, which is what
+  would tell one from the other.
+- **A command that can run anything cannot be cleared.** Delete and tamper rules
+  are matched against parsed arguments, so `grep -r install .claude/` and
+  `cpio -o -F .claude/x` are no longer mistaken for writes. But `mvn`, `npm`,
+  `python`, `ssh`, `awk` and `docker` run code `zta` never sees, so a text rule
+  that fires on one of those stays fired. That is deliberate: clearing it would
+  mean trusting an argument list that says nothing about the real payload.
+- **Windows PowerShell gets no structural analysis.** The parser reads POSIX
+  shell. On Windows, where an agent may hand `zta` PowerShell, only the text
+  rules apply. `redteam/cases.json` tracks three `GAP` cases for it.
+- **An unreadable target becomes a question, and a question needs someone to
+  ask.** `rm -rf "$T"` cannot be judged either way, so it prompts. Under
+  `bypassPermissions`, in CI, or with `--ask deny`, there is nobody to prompt
+  and it is refused instead. Codex has no prompt in its hook protocol at all.
 
 In short: `zta` stops the expensive accidents and most bad behavior. For an
 agent you do not trust, add Docker mode and good repo hygiene.

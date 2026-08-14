@@ -176,9 +176,12 @@ func Default() *Policy {
 		// ZTA_STRUCTURAL.
 		Structural: StructuralEnforce,
 		// RestrictDeletesToRoot is off for the same reason RestrictWritesToRoot
-		// is: `rm -rf /tmp/build-cache` is ordinary in a container and in CI.
-		// A repo that never deletes outside its tree can opt in.
+		// is: deleting a build cache outside the tree is ordinary in a container
+		// and in CI. A repo that never does can opt in.
 		RestrictDeletesToRoot: false,
+		// Empty rather than nil so `zta init --policy` scaffolds `[]` and shows
+		// the key's shape, instead of a null nobody can edit into a list.
+		DisableRules: []string{},
 		// RestrictWritesToRoot is off by default. Enabling it flips file writes
 		// from deny-list to allow-list ("only the project tree"), which is a
 		// stricter posture than the rest of the policy and would break existing

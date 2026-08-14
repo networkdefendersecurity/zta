@@ -302,12 +302,23 @@ exit code, others read a JSON object from stdout.
 Four hook adapters ship, each speaking its agent's exact protocol (verified
 against 2026 docs):
 
-| Adapter | Input schema | Deny signal |
-|---------|--------------|-------------|
-| `claude-code` | `tool_name` + `tool_input` | exit 2 + reason on stderr |
-| `codex` | same as Claude (plus `apply_patch`) | exit 2 + reason on stderr |
-| `cursor` | `command` / `tool_name` / `file_path` per event | `{"permission":"deny"}` on stdout (+ exit 2) |
-| `copilot` | camelCase `toolName` + `toolArgs` | `{"permissionDecision":"deny"}` on stdout (+ exit 2) |
+| Adapter | Input schema | Deny signal | Ask signal |
+|---------|--------------|-------------|------------|
+| `claude-code` | `tool_name` + `tool_input` | `hookSpecificOutput.permissionDecision: "deny"` + exit 2 + reason on stderr | `permissionDecision: "ask"` on exit 0 |
+| `codex` | same as Claude (plus `apply_patch`) | exit 2 + reason on stderr | none; denies instead |
+| `cursor` | `command` / `tool_name` / `file_path` per event | `{"permission":"deny"}` on stdout (+ exit 2) | `{"permission":"ask"}` on exit 0 |
+| `copilot` | camelCase `toolName` + `toolArgs` | `{"permissionDecision":"deny"}` on stdout (+ exit 2) | `{"permissionDecision":"ask"}` on exit 0 |
+
+An ask exits 0, because a prompt cannot also be a block, which gives up the
+exit-code backstop the deny path keeps. Exit 2 is the only code Claude Code
+reads as a block: every other non-zero exit is treated as 0 and the tool
+proceeds, so `zta guard` exits 2 on any internal error and never 1.
+
+Where the agent cannot prompt, an ask becomes a deny and never an allow. Codex
+has no third state at all. Beyond that, `bypassPermissions`, a CI environment,
+or `--ask deny` each force the same downgrade, recorded in the log as
+`degraded: "ask->deny"`. The reverse would let an agent get a denied command run
+by making its target unreadable.
 
 Claude Code and Codex share `adapter.ClaudeStyleEvent`. Copilot's `toolArgs` key
 names vary by version, so it tries common keys and falls back to scanning all

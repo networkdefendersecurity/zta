@@ -144,12 +144,71 @@ this below one percent.
 The corpus is one Go repository. A project whose normal workflow deletes files
 would stress this far harder. Measure again there before trusting the number.
 
-## Remaining work, in order
+## What the ports proved
 
-### 1. Working directory tracking
+These cost time to find, in the same way the parser findings above did. The
+first two are the ones that would have shipped a weaker control while looking
+like a fix.
 
-`rm -rf .` means nothing until you know the directory. Hold a current path and
-fold it over the statement list.
+### A veto needs an opaque-executor check
+
+`prove` clears a rule when no invocation is the thing that rule guards. That
+reading is not enough on its own. `awk 'BEGIN{system("...")}'` has nothing in
+its argv but `awk`, and runs a shell anyway. So does `ssh host '...'`, and
+`git -c core.pager=...`, and `npm run build`, and any interpreter given a script
+path.
+
+Clearing a text rule on those turns a block into an allow. The red team caught
+it: three cases that had been blocked flipped to allowed the first time enforce
+ran. `opaqueExecutor` now blocks the veto for that whole class. It can only ever
+prevent a veto, never cause a denial, so erring wide costs a false positive that
+stays unfixed rather than a bypass.
+
+Note what that means for the false positives this work exists to fix. A command
+is cleared only when the analyzer can read all of it, so a false positive
+wrapped in `npm run` stays.
+
+### Opaqueness is per form, not per command
+
+Treating every `git` invocation as opaque leaves the commit-message false
+positive unfixed, and that shape is most of the corpus. Treating none as opaque
+lets `git -c core.pager=...` through.
+
+Position decides. Before the subcommand an unresolved word sits where a flag
+goes, so it could be `-c`. After it, the word is an operand and cannot turn git
+into an executor. The same split applies to `find` and to a shell given `-c`
+versus a script path.
+
+### A veto needs every claiming rule, not the first
+
+Two rules claim `policy-tamper`, because only `sed -i` writes and the other
+verbs do not take that flag. Vetoing on the first clean answer would let one
+rule proving "no `sed -i` writes here" clear a delete nobody checked. A text
+rule is overturned only when every structural rule naming it agrees.
+
+### An operand names a subtree
+
+`ProtectWrite` patterns end in a separator, and canonicalizing strips the
+trailing one, so the protected directory's own path does not match a rule
+written for the files inside it. A delete of that directory was cleared as
+harmless. A mutating verb's operand is a subtree, so the check asks about a
+child, not only the named path.
+
+### Joining argv back into a string fights the veto
+
+Matching text rules against the joined argv keeps a multi-token user rule
+working through quoting. It also rebuilds the code/data confusion parsing
+removes: a commit message joins back into text the delete rule matches, which is
+the false positive the veto just cleared. The join skips any rule a structural
+rule vetoed.
+
+## Remaining work
+
+### Working directory tracking inside one command
+
+`Event.Cwd` gives the directory the agent started in, which is what the current
+rules need. Following `cd` across statements within a single command is not
+done. It is the highest complexity per unit of safety in this document.
 
 - `cd <literal>` sets the directory for later statements in the same scope.
 - A `cd` inside a subshell `( )` does not change the parent scope. A `cd`
@@ -159,7 +218,7 @@ fold it over the statement list.
 - An unresolved directory makes every later invocation in that scope
   unresolved, even when its own argv is literal.
 
-Cases the original design missed. Handle them or poison:
+Cases an obvious implementation misses. Handle them or poison:
 
 - `false && cd /tmp; rm -rf .` The `cd` may not run. A sequential
   implementation assumes it did, which is the unsafe direction.
@@ -168,51 +227,16 @@ Cases the original design missed. Handle them or poison:
 - `cd` with no argument goes to `$HOME`. Also handle `cd -`, `pushd`, `popd`,
   and `CDPATH`.
 
-Note this conflicts with the current stage split. Flattening destroys the scope
+This conflicts with the current stage split. Flattening destroys the scope
 boundaries that directory tracking needs. Stage 1 must emit a scope-annotated
 tree, and stage 2 must fold over it.
 
-### 2. Path resolution
+### The gaps the red team records
 
-Reuse what exists. `internal/engine/engine.go` already has `resolvePath`,
-`resolveRoot`, `evalSymlinks`, and `withinProject`. Do not write a second copy.
-Move them to a shared package so the shell gate, the file gate, and the MCP gate
-all call the same code. A divergence between gates moves the bypass next door
-rather than closing it.
-
-Redirect targets must reach the same checks. `> /etc/hosts` is a write, and it
-never appears in argv.
-
-### 3. The `Ask` outcome
-
-This is the largest piece and it is cross-cutting. `policy.Decision` is
-`{Allow bool, ...}`. A third state ripples through:
-
-- every adapter's `Respond(stdout, stderr, d) int` and the exit code each agent
-  expects,
-- the audit log schema,
-- `redteam/run.py`, which maps `want: "block"` to exit 2 and `want: "allow"` to
-  exit 0, and has no way to express `Ask`.
-
-Two rules for it:
-
-**Deny when no human is reachable.** In a headless or auto-approving harness
-there is nobody to ask. If `Ask` degrades to `Allow` there, a prompt-injected
-agent moves `rm -rf /` from Deny to Allow by writing `T=/; rm -rf "$T"`.
-
-**Log the reason on every Ask.** A rise in one reason is an attack signal, not
-noise.
-
-### 4. Port rules to structural predicates
-
-Port `destructive-delete` and the tamper rule first. They are the two the regex
-form gets wrong in both directions.
-
-`deny_exec` compatibility needs design, not assertion. The README's own example
-rule, `terraform[[:space:]]+apply`, matches a command string. Applied to a
-single argv element it matches nothing. Every multi-token user rule would stop
-firing, and it would stop silently. Decide whether to match the joined argv, to
-version the rule format, or to keep both paths.
+`redteam/cases.json` carries thirteen cases marked `gap`, and
+`redteam/baseline.json` fails CI if any of them changes without a reviewed edit.
+Five are the exec wrappers listed under "Do not claim completeness". Three are
+PowerShell. The rest predate this work.
 
 ## Things deliberately not done
 

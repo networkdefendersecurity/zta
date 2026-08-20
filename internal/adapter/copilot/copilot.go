@@ -29,7 +29,7 @@ type Adapter struct{}
 func (Adapter) Name() string { return "copilot" }
 
 type payload struct {
-	ToolName  string         `json:"toolName"`
+	ToolName  *string        `json:"toolName"`
 	ToolArgs  map[string]any `json:"toolArgs"`
 	SessionID string         `json:"sessionId"`
 	Cwd       string         `json:"cwd"`
@@ -37,39 +37,92 @@ type payload struct {
 
 func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 	var in payload
-	if err := json.NewDecoder(r).Decode(&in); err != nil {
+	if err := adapter.DecodeJSON(r, &in); err != nil {
 		return nil, fmt.Errorf("decode copilot hook payload: %w", err)
 	}
-	name := strings.ToLower(in.ToolName)
+	if in.ToolName == nil || *in.ToolName == "" {
+		return nil, fmt.Errorf("missing required Copilot toolName")
+	}
+	toolName := *in.ToolName
+	name := strings.ToLower(toolName)
 	var ev *policy.Event
 	switch {
+	case strings.HasPrefix(name, "mcp"):
+		ev = &policy.Event{Agent: "copilot", Action: policy.ActionMCP, Tool: toolName}
 	case strings.Contains(name, "bash"), strings.Contains(name, "shell"), strings.Contains(name, "exec"), strings.Contains(name, "run"):
-		cmd := firstString(in.ToolArgs, "command", "cmd", "script")
-		if cmd == "" {
+		if in.ToolArgs == nil {
+			return nil, fmt.Errorf("Copilot exec tool %q has no toolArgs", toolName)
+		}
+		cmd, found, err := firstString(in.ToolArgs, false, "command", "cmd", "script")
+		if err != nil {
+			return nil, err
+		}
+		if !found {
 			cmd = allStrings(in.ToolArgs) // fall back: never miss the command text
+		}
+		if cmd == "" {
+			return nil, fmt.Errorf("Copilot exec tool %q has no command text", toolName)
 		}
 		ev = &policy.Event{Agent: "copilot", Action: policy.ActionExec, Command: cmd}
 	case strings.Contains(name, "edit"), strings.Contains(name, "write"), strings.Contains(name, "create"), strings.Contains(name, "patch"):
+		if in.ToolArgs == nil {
+			return nil, fmt.Errorf("Copilot write tool %q has no toolArgs", toolName)
+		}
+		path, foundPath, err := firstString(in.ToolArgs, false, "path", "file_path", "filePath", "filename")
+		if err != nil {
+			return nil, err
+		}
+		if !foundPath {
+			return nil, fmt.Errorf("Copilot write tool %q has no path", toolName)
+		}
+		content, found, err := firstString(in.ToolArgs, true, "content", "newContent", "new_str", "text")
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			content = allStringsExcept(in.ToolArgs, map[string]bool{"path": true, "file_path": true, "filePath": true, "filename": true})
+			if content == "" {
+				return nil, fmt.Errorf("Copilot write tool %q has no content", toolName)
+			}
+		}
 		ev = &policy.Event{
 			Agent:   "copilot",
 			Action:  policy.ActionFileWrite,
-			Path:    firstString(in.ToolArgs, "path", "file_path", "filePath", "filename"),
-			Content: firstNonEmpty(firstString(in.ToolArgs, "content", "newContent", "new_str", "text"), allStrings(in.ToolArgs)),
+			Path:    path,
+			Content: content,
 		}
 	case strings.Contains(name, "view"), strings.Contains(name, "read"), strings.Contains(name, "cat"):
+		if in.ToolArgs == nil {
+			return nil, fmt.Errorf("Copilot read tool %q has no toolArgs", toolName)
+		}
+		path, found, err := firstString(in.ToolArgs, false, "path", "file_path", "filePath", "filename")
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("Copilot read tool %q has no path", toolName)
+		}
 		ev = &policy.Event{
 			Agent:  "copilot",
 			Action: policy.ActionFileRead,
-			Path:   firstString(in.ToolArgs, "path", "file_path", "filePath", "filename"),
+			Path:   path,
 		}
 	case strings.Contains(name, "fetch"), strings.Contains(name, "web"):
+		if in.ToolArgs == nil {
+			return nil, fmt.Errorf("Copilot network tool %q has no toolArgs", toolName)
+		}
+		url, found, err := firstString(in.ToolArgs, false, "url", "uri", "href")
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("Copilot network tool %q has no URL", toolName)
+		}
 		ev = &policy.Event{
 			Agent:  "copilot",
 			Action: policy.ActionNetwork,
-			URL:    firstString(in.ToolArgs, "url", "uri", "href"),
+			URL:    url,
 		}
-	case strings.HasPrefix(name, "mcp"):
-		ev = &policy.Event{Agent: "copilot", Action: policy.ActionMCP, Tool: in.ToolName}
 	default:
 		return nil, adapter.ErrPassthrough
 	}
@@ -97,20 +150,15 @@ func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
 	return 2
 }
 
-func firstString(m map[string]any, keys ...string) string {
+func firstString(m map[string]any, allowEmpty bool, keys ...string) (string, bool, error) {
 	for _, k := range keys {
-		if s, ok := m[k].(string); ok && s != "" {
-			return s
+		if _, exists := m[k]; !exists {
+			continue
 		}
+		s, err := adapter.StringField(m, k, allowEmpty)
+		return s, true, err
 	}
-	return ""
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+	return "", false, nil
 }
 
 // allStrings concatenates every string value reachable in m — including values
@@ -122,6 +170,16 @@ func allStrings(m map[string]any) string {
 	var parts []string
 	collectStrings(m, &parts)
 	return strings.Join(parts, " ")
+}
+
+func allStringsExcept(m map[string]any, excluded map[string]bool) string {
+	filtered := make(map[string]any, len(m))
+	for k, v := range m {
+		if !excluded[k] {
+			filtered[k] = v
+		}
+	}
+	return allStrings(filtered)
 }
 
 // collectStrings appends every string reachable from v to out, recursing into

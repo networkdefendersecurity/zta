@@ -18,7 +18,7 @@ const (
 // TTY detection is deliberately not used. A hook never has a terminal, so it
 // would report "no human" every time and Ask would never work at all.
 func Reachable(e *Event, askMode string) bool {
-	if askMode == AskDeny {
+	if askMode != AskNative {
 		return false
 	}
 	// The agent was told to stop asking, so nothing will be asked.

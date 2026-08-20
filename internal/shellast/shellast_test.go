@@ -415,6 +415,61 @@ func TestWrapperUnwrapping(t *testing.T) {
 	}
 }
 
+func TestWrapperOptionGrammar(t *testing.T) {
+	for _, src := range []string{
+		`sudo --chdir /tmp rm -rf /`,
+		`sudo --user=root rm -rf /`,
+		`doas -u root rm -rf /`,
+		`env --chdir /tmp rm -rf /`,
+		`proxychains -f /tmp/proxychains.conf rm -rf /`,
+		`chrt 10 rm -rf /`,
+		`sudo -n rm -rf /`,
+		`timeout --foreground 5 rm -rf /`,
+		`setsid -f rm -rf /`,
+		`sudo --chdir /tmp env --chdir /var/tmp sh -c 'rm -rf /'`,
+	} {
+		t.Run(src, func(t *testing.T) {
+			r := mustParse(t, src)
+			if !findRM(r, "/") {
+				t.Errorf("wrapped rm not reported: %s", Describe(r))
+			}
+		})
+	}
+
+	t.Run("end of options", func(t *testing.T) {
+		r := mustParse(t, `sudo -- rm -rf /`)
+		if !findRM(r, "/") {
+			t.Errorf("command after -- not reported: %s", Describe(r))
+		}
+	})
+
+	for _, tc := range []struct {
+		src, reason string
+	}{
+		{`sudo --future-option /tmp rm -rf /`, "unknown-wrapper-option:sudo"},
+		{`sudo --chdir`, "missing-wrapper-option-value:sudo"},
+		{`flock -c 'rm -rf /'`, "unsupported-wrapper-mode:flock"},
+	} {
+		t.Run(tc.src, func(t *testing.T) {
+			r := mustParse(t, tc.src)
+			if !hasUnresolvedReason(r, tc.reason) {
+				t.Errorf("missing reason %q: %s", tc.reason, Describe(r))
+			}
+		})
+	}
+}
+
+func hasUnresolvedReason(r *Result, reason string) bool {
+	for _, in := range r.Invocations {
+		for _, arg := range in.Argv {
+			if arg.Resolution == Unresolved && arg.Reason == reason {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestUnresolvedRedirect makes sure a redirect target gets the same treatment
 // as an argv element.
 func TestUnresolvedRedirect(t *testing.T) {

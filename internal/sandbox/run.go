@@ -94,13 +94,14 @@ func Run(argv []string, opts Options) (int, error) {
 // invocation and, if allowed, replaces itself with the real binary. It is
 // fail-closed: a policy it cannot load blocks the command.
 func Shim(name string, args []string) int {
-	pol, err := policy.Load(os.Getenv("ZTA_POLICY"), true)
+	policyFile := os.Getenv("ZTA_POLICY")
+	pol, err := policy.Load(policyFile, policyFile == "")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "zta: sandbox policy load failed, blocking: %v\n", err)
 		return blockCode
 	}
 	pol.ProjectRoot = os.Getenv("ZTA_PROJECT_DIR")
-	if policyFile := os.Getenv("ZTA_POLICY"); policyFile != "" {
+	if policyFile != "" {
 		if abs, err := filepath.Abs(policyFile); err == nil {
 			pol.PolicyPath = abs
 		}
@@ -108,11 +109,10 @@ func Shim(name string, args []string) int {
 
 	ev := invocationEvent(name, args)
 	ev.Session = os.Getenv("ZTA_SESSION")
-	d := engine.Evaluate(pol, ev)
-	auditlog.Log(pol.ProjectRoot, ev, d)
 	// The shim replaces a binary mid-exec. There is no prompt to raise and no
 	// one to answer it, so an ask is a refusal here.
-	d = d.Resolve(ev, policy.AskDeny)
+	d := engine.Evaluate(pol, ev).Resolve(ev, policy.AskDeny)
+	auditlog.Log(pol.ProjectRoot, ev, d)
 	if !d.Permitted() {
 		fmt.Fprintf(os.Stderr, "zta: blocked in sandbox [%s/%s]: %s\n", d.Control, d.Rule, d.Reason)
 		return blockCode

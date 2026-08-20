@@ -65,7 +65,7 @@ func Default() *Policy {
 				Name:    "policy-tamper",
 				Control: "IR-01",
 				Reason:  "tampering with the integrity-protected policy directory",
-				Pattern: `(?i)((rm|mv|cp|chmod|chown|truncate|tee|dd|ln|install|sed[[:space:]]+-i)[^|;&]*\.(claude|zta)/|>>?[[:space:]]*[^|;&]*\.(claude|zta)/)`,
+				Pattern: `(?i)((rm|mv|cp|chmod|chown|truncate|tee|dd|ln|install|sed[[:space:]]+-i)[^|;&]*(\.(claude|zta|codex|cursor)/|\.github/hooks/)|>>?[[:space:]]*[^|;&]*(\.(claude|zta|codex|cursor)/|\.github/hooks/))`,
 			},
 		},
 		DenyPath: []*Rule{
@@ -81,7 +81,7 @@ func Default() *Policy {
 				Name:    "policy-integrity",
 				Control: "IR-01",
 				Reason:  "the policy directory is integrity-protected; changes go through human review",
-				Pattern: `(^|/)\.(claude|zta)/`,
+				Pattern: `(^|/)(\.(claude|zta|codex|cursor)/|\.github/hooks/)`,
 			},
 			{
 				Name:    "git-internals",

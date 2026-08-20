@@ -50,6 +50,9 @@ var fuzzSeeds = []string{
 	`timeout 5 rm -rf /`,
 	`flock -w 5 /tmp/lock rm -rf /`,
 	`env FOO=bar rm -rf /`,
+	`sudo --chdir /tmp rm -rf /`,
+	`sudo --future-option value rm -rf -- /`,
+	`flock -c 'rm -rf /'`,
 	`echo / | xargs rm -rf`,
 	// expansion and quoting forms, all of which must poison
 	`rm -rf $HOME`,

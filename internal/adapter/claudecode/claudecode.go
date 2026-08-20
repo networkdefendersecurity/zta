@@ -30,7 +30,7 @@ type payload struct {
 
 func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 	var in payload
-	if err := json.NewDecoder(r).Decode(&in); err != nil {
+	if err := adapter.DecodeJSON(r, &in); err != nil {
 		return nil, fmt.Errorf("decode hook payload: %w", err)
 	}
 	ev, err := adapter.ClaudeStyleEvent("claude-code", in.ToolName, in.ToolInput)

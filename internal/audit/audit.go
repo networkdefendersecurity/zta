@@ -65,17 +65,19 @@ func Evaluate(root string) map[string]Result {
 	ask := s.Permissions.Ask
 	pre := s.commands("PreToolUse")
 	all := s.allCommands()
+	hookCommands := loadActiveHookCommands(root)
+	all = append(all, hookCommands...)
 	agents := subagents(root)
 
 	res := map[string]Result{}
 
 	// A command counts as a guard / file-guard / secret-scan if it invokes the
 	// legacy bash hook OR routes through zta (whose single engine covers all of
-	// them). Logging has no zta equivalent yet.
-	guard := anyHas(pre, "zt-guard", "zta guard", "zta run")
-	fileGuard := anyHas(pre, "zt-file-guard", "zta guard", "zta run")
-	secretScan := anyHas(all, "zt-secret-scan", "zta guard", "zta run")
-	ztaWired := anyHas(all, "zta guard", "zta run")
+	// them). A zta guard also records each gated decision.
+	ztaWired := len(hookCommands) > 0
+	guard := anyHas(pre, "zt-guard") || ztaWired
+	fileGuard := anyHas(pre, "zt-file-guard") || ztaWired
+	secretScan := anyHas(all, "zt-secret-scan") || ztaWired
 
 	// IA-02 — credentials out of reach
 	switch {
@@ -174,24 +176,32 @@ func Evaluate(root string) map[string]Result {
 	// IR-01 — config integrity
 	fg := readFile(root, ".claude", "hooks", "zt-file-guard.sh")
 	protected := strings.Contains(fg, ".claude") || anyContains(deny, ".claude") || ztaWired
-	if fileExists(filepath.Join(root, ".claude", "settings.json")) && protected {
+	if ztaWired || (fileExists(filepath.Join(root, ".claude", "settings.json")) && protected) {
 		res["IR-01"] = Result{Pass, "policy present and write-protected from the agent"}
 	} else {
 		res["IR-01"] = Result{Partial, "policy present but not write-protected"}
 	}
 
-	// GV-01 — acceptable use
-	claudeMD := strings.ToLower(readFile(root, "CLAUDE.md"))
-	if claudeMD != "" && (strings.Contains(claudeMD, "acceptable use") || strings.Contains(claudeMD, "policy")) {
-		res["GV-01"] = Result{Pass, "CLAUDE.md documents acceptable use"}
+	// GV-01 — acceptable use. Accept the shared AGENTS.md convention and the
+	// Claude-specific CLAUDE.md convention. A repository can use either file.
+	acceptableUseFile := ""
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		content := strings.ToLower(readFile(root, name))
+		if content != "" && (strings.Contains(content, "acceptable use") || strings.Contains(content, "policy")) {
+			acceptableUseFile = name
+			break
+		}
+	}
+	if acceptableUseFile != "" {
+		res["GV-01"] = Result{Pass, acceptableUseFile + " documents acceptable use"}
 	} else {
-		res["GV-01"] = Result{Fail, "no acceptable-use policy in CLAUDE.md"}
+		res["GV-01"] = Result{Fail, "no acceptable-use policy in AGENTS.md or CLAUDE.md"}
 	}
 
 	// GV-03 — enforcement installed / gate present
 	hooksOnDisk, _ := filepath.Glob(filepath.Join(root, ".claude", "hooks", "*.sh"))
-	enforcement := ztaWired || len(hooksOnDisk) > 0
-	if fileExists(filepath.Join(root, ".claude", "settings.json")) && enforcement {
+	legacyEnforcement := fileExists(filepath.Join(root, ".claude", "settings.json")) && len(hooksOnDisk) > 0
+	if ztaWired || legacyEnforcement {
 		res["GV-03"] = Result{Pass, "enforcement present; audit gating the build"}
 	} else {
 		res["GV-03"] = Result{Fail, "no enforcement wired up"}
@@ -204,6 +214,114 @@ func Evaluate(root string) map[string]Result {
 		}
 	}
 	return res
+}
+
+// loadActiveHookCommands accepts only complete blocking hook configurations.
+// Command-like fields elsewhere in a config do not prove enforcement exists.
+func loadActiveHookCommands(root string) []string {
+	var commands []string
+	commands = append(commands, claudeStyleHook(
+		readHookObject(root, filepath.Join(".claude", "settings.json")),
+		"Bash|Read|Edit|Write|NotebookEdit|WebFetch|mcp__.*", "claude-code")...)
+	commands = append(commands, claudeStyleHook(
+		readHookObject(root, filepath.Join(".codex", "hooks.json")),
+		"Bash|apply_patch|mcp__.*", "codex")...)
+	commands = append(commands, eventHooks(
+		readHookObject(root, filepath.Join(".cursor", "hooks.json")),
+		[]string{"beforeShellExecution", "preToolUse", "beforeReadFile"}, "cursor", false)...)
+	commands = append(commands, eventHooks(
+		readHookObject(root, filepath.Join(".github", "hooks", "zta.json")),
+		[]string{"preToolUse"}, "copilot", true)...)
+	return commands
+}
+
+func readHookObject(root, rel string) map[string]any {
+	b, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		return nil
+	}
+	var cfg map[string]any
+	if json.Unmarshal(b, &cfg) != nil {
+		return nil
+	}
+	return cfg
+}
+
+func claudeStyleHook(cfg map[string]any, matcher, agent string) []string {
+	hooks, _ := cfg["hooks"].(map[string]any)
+	groups, _ := hooks["PreToolUse"].([]any)
+	for _, value := range groups {
+		group, _ := value.(map[string]any)
+		if group["matcher"] != matcher {
+			continue
+		}
+		entries, _ := group["hooks"].([]any)
+		for _, value := range entries {
+			entry, _ := value.(map[string]any)
+			command, _ := entry["command"].(string)
+			if entry["type"] == "command" && isZtaGuardCommand(command, agent) {
+				return []string{command}
+			}
+		}
+	}
+	return nil
+}
+
+func eventHooks(cfg map[string]any, events []string, agent string, copilot bool) []string {
+	hooks, _ := cfg["hooks"].(map[string]any)
+	var commands []string
+	for _, event := range events {
+		entries, _ := hooks[event].([]any)
+		var eventCommands []string
+		for _, value := range entries {
+			entry, _ := value.(map[string]any)
+			if entry["type"] != "command" {
+				continue
+			}
+			command, _ := entry["command"].(string)
+			if copilot {
+				bash, _ := entry["bash"].(string)
+				powershell, _ := entry["powershell"].(string)
+				if command == bash && command == powershell && isZtaGuardCommand(command, agent) {
+					eventCommands = append(eventCommands, command)
+				}
+			} else if isZtaGuardCommand(command, agent) {
+				eventCommands = append(eventCommands, command)
+			}
+		}
+		if len(eventCommands) == 0 {
+			return nil
+		}
+		commands = append(commands, eventCommands...)
+	}
+	return commands
+}
+
+func isZtaGuardCommand(command, expectedAgent string) bool {
+	if strings.ContainsAny(command, ";&|<>()`$\n\r") {
+		return false
+	}
+	fields := strings.Fields(command)
+	if len(fields) < 4 || fields[0] != "zta" || fields[1] != "guard" || (len(fields)-2)%2 != 0 {
+		return false
+	}
+	agentCount := 0
+	for i := 2; i < len(fields); i += 2 {
+		switch fields[i] {
+		case "--agent":
+			agentCount++
+			if fields[i+1] != expectedAgent {
+				return false
+			}
+		case "--root", "--policy", "--project-policy-root", "--ask":
+		default:
+			return false
+		}
+		if fields[i+1] == "" {
+			return false
+		}
+	}
+	return agentCount == 1
 }
 
 func hasStarLog(s *settings, event string) bool {

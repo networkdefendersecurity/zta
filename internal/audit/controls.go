@@ -77,7 +77,7 @@ var controls = []Control{
 	{"MP-03", "Memory Protection", "Context retention / TTL", ScopeNA,
 		"Assessed where persisted context exists."},
 	{"GV-01", "Governance", "Documented acceptable use", ScopeRepo,
-		"CLAUDE.md states the acceptable-use policy for agents in this repo."},
+		"AGENTS.md or a legacy CLAUDE.md states the acceptable-use policy for agents in this repo."},
 	{"GV-02", "Governance", "Agent-compromise incident response", ScopeNA,
 		"Org-level IR procedure; assessed at deployment scope."},
 	{"GV-03", "Governance", "Pack installed / deployment gate", ScopeRepo,

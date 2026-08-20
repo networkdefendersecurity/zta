@@ -554,7 +554,7 @@ func (w *walker) interpreterPayload(in Invocation, depth int) {
 // so anything unrecognized ends the scan conservatively.
 func (w *walker) unwrap(in Invocation, depth int, wrapper string) {
 	i := 1
-	seenOperand := false
+	leading := 0
 	for ; i < len(in.Argv); i++ {
 		a := in.Argv[i]
 		if a.Resolution != Resolved {
@@ -562,23 +562,42 @@ func (w *walker) unwrap(in Invocation, depth int, wrapper string) {
 			return
 		}
 		tok := a.Raw
+		if tok == "--" {
+			i++
+			break
+		}
 		// `env` takes VAR=value pairs before the command.
 		if wrapper == "env" && strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") {
 			continue
 		}
 		if strings.HasPrefix(tok, "-") {
-			// Flags that take a separate value. Skipping only these keeps the
-			// scan from swallowing the wrapped command name.
-			if takesValue(wrapper, tok) && i+1 < len(in.Argv) {
+			switch classifyWrapperOption(wrapper, tok) {
+			case wrapperFlag, wrapperAttachedValue:
+				continue
+			case wrapperSeparateValue:
+				if i+1 >= len(in.Argv) {
+					w.poison(depth+1, wrapper+"-wrapped", "missing-wrapper-option-value:"+wrapper)
+					return
+				}
 				i++
+				if in.Argv[i].Resolution != Resolved {
+					w.poison(depth+1, wrapper+"-wrapped", "unresolved-wrapper-option-value:"+wrapper)
+					return
+				}
+				continue
+			case wrapperUnsupported:
+				w.poison(depth+1, wrapper+"-wrapped", "unsupported-wrapper-mode:"+wrapper)
+				return
+			default:
+				w.poison(depth+1, wrapper+"-wrapped", "unknown-wrapper-option:"+wrapper)
+				return
 			}
-			continue
 		}
 		// Some wrappers take a positional operand of their own before the
 		// command. `timeout 5 rm -rf /` is the common one: 5 is a duration, not
 		// the command being wrapped.
-		if operands := leadingOperands(wrapper); operands > 0 && !seenOperand {
-			seenOperand = true
+		if leading < leadingOperands(wrapper) {
+			leading++
 			continue
 		}
 		break
@@ -616,33 +635,87 @@ func leadingOperands(wrapper string) int {
 		return 1 // DURATION
 	case "flock":
 		return 1 // the lock file or directory
+	case "chrt":
+		return 1 // priority in command mode
 	}
 	return 0
 }
 
-// takesValue reports whether a wrapper flag consumes the next argument.
-func takesValue(wrapper, flag string) bool {
-	if strings.Contains(flag, "=") {
-		return false
+type wrapperOptionKind int
+
+const (
+	wrapperUnknown wrapperOptionKind = iota
+	wrapperFlag
+	wrapperSeparateValue
+	wrapperAttachedValue
+	wrapperUnsupported
+)
+
+// classifyWrapperOption recognizes only option grammar with a known command
+// boundary. Unknown syntax must never be guessed because it can hide the real
+// command from structural policy.
+func classifyWrapperOption(wrapper, flag string) wrapperOptionKind {
+	if optionIn(flag, unsupportedWrapperOptions[wrapper]...) {
+		return wrapperUnsupported
 	}
-	switch wrapper {
-	case "timeout":
-		return flag == "-s" || flag == "--signal" || flag == "-k" || flag == "--kill-after"
-	case "nice":
-		return flag == "-n" || flag == "--adjustment"
-	case "ionice":
-		return flag == "-c" || flag == "-n" || flag == "-p"
-	case "chrt":
-		return flag == "-p"
-	case "stdbuf":
-		return flag == "-i" || flag == "-o" || flag == "-e"
-	case "sudo":
-		return flag == "-u" || flag == "--user" || flag == "-g" || flag == "--group" || flag == "-p"
-	case "env":
-		return flag == "-u" || flag == "--unset" || flag == "-S"
-	case "flock":
-		return flag == "-w" || flag == "--wait" || flag == "--timeout" ||
-			flag == "-E" || flag == "--conflict-exit-code"
+	if optionIn(flag, flagOnlyWrapperOptions[wrapper]...) {
+		return wrapperFlag
+	}
+	for _, pair := range valueWrapperOptions[wrapper] {
+		if flag == pair.short || flag == pair.long {
+			return wrapperSeparateValue
+		}
+		if pair.long != "" && strings.HasPrefix(flag, pair.long+"=") {
+			return wrapperAttachedValue
+		}
+		if pair.short != "" && strings.HasPrefix(flag, pair.short) && len(flag) > len(pair.short) {
+			return wrapperAttachedValue
+		}
+	}
+	return wrapperUnknown
+}
+
+type wrapperValueOption struct{ short, long string }
+
+var valueWrapperOptions = map[string][]wrapperValueOption{
+	"timeout":     {{"-s", "--signal"}, {"-k", "--kill-after"}},
+	"nice":        {{"-n", "--adjustment"}},
+	"ionice":      {{"-c", "--class"}, {"-n", "--classdata"}},
+	"stdbuf":      {{"-i", "--input"}, {"-o", "--output"}, {"-e", "--error"}},
+	"sudo":        {{"-u", "--user"}, {"-g", "--group"}, {"-p", "--prompt"}, {"-D", "--chdir"}, {"-C", "--close-from"}, {"-R", "--chroot"}},
+	"doas":        {{"-u", ""}},
+	"env":         {{"-u", "--unset"}, {"-C", "--chdir"}, {"", "--argv0"}},
+	"flock":       {{"-w", "--wait"}, {"", "--timeout"}, {"-E", "--conflict-exit-code"}},
+	"proxychains": {{"-f", ""}},
+	"exec":        {{"-a", ""}},
+}
+
+var flagOnlyWrapperOptions = map[string][]string{
+	"timeout":     {"--foreground", "--preserve-status", "--verbose"},
+	"sudo":        {"-n", "--non-interactive", "-E", "--preserve-env", "-H", "--set-home"},
+	"doas":        {"-n"},
+	"env":         {"-i", "--ignore-environment"},
+	"setsid":      {"-c", "--ctty", "-f", "--fork", "-w", "--wait"},
+	"proxychains": {"-q"},
+	"exec":        {"-c", "-l"},
+	"flock":       {"-s", "--shared", "-x", "--exclusive", "-u", "--unlock", "-n", "--nonblock", "-o", "--close"},
+	"chrt":        {"-f", "--fifo", "-r", "--rr", "-o", "--other", "-b", "--batch", "-d", "--deadline", "-R", "--reset-on-fork", "-a", "--all-tasks", "-m", "--max", "-v", "--verbose"},
+}
+
+var unsupportedWrapperOptions = map[string][]string{
+	"sudo":    {"-i", "--login", "-s", "--shell", "-l", "--list", "-v", "--validate", "-k", "-K"},
+	"flock":   {"-c", "--command"},
+	"command": {"-v", "-V"},
+	"ionice":  {"-p", "--pid", "-P", "--pgid", "-u", "--uid"},
+	"chrt":    {"-p", "--pid"},
+	"env":     {"-S", "--split-string"},
+}
+
+func optionIn(flag string, options ...string) bool {
+	for _, option := range options {
+		if flag == option {
+			return true
+		}
 	}
 	return false
 }

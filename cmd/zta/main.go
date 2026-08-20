@@ -5,10 +5,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"github.com/networkdefendersecurity/zta/internal/adapter"
@@ -24,7 +26,44 @@ import (
 	"github.com/networkdefendersecurity/zta/internal/setup"
 )
 
+// version is set at release build time via -ldflags "-X main.version=...".
+// A plain "go build" leaves this at its default; versionString falls back
+// to the Go toolchain's automatic VCS stamp in that case.
 var version = "0.1.0-dev"
+
+// versionString returns the release version if the binary was built with
+// -ldflags "-X main.version=...", or a commit-based fallback derived from
+// the VCS info the Go toolchain embeds automatically in module builds.
+func versionString() string {
+	if version != "0.1.0-dev" {
+		return version
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return version
+	}
+	var revision string
+	var modified bool
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			revision = s.Value
+		case "vcs.modified":
+			modified = s.Value == "true"
+		}
+	}
+	if revision == "" {
+		return version
+	}
+	if len(revision) > 12 {
+		revision = revision[:12]
+	}
+	suffix := ""
+	if modified {
+		suffix = "-dirty"
+	}
+	return fmt.Sprintf("%s+%s%s", version, revision, suffix)
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -45,7 +84,7 @@ func main() {
 	case "__shim": // internal: invoked by sandbox shim wrappers, not by users
 		cmdShim(os.Args[2:])
 	case "version", "--version", "-v":
-		fmt.Printf("zta %s\n", version)
+		fmt.Printf("zta %s\n", versionString())
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -61,14 +100,14 @@ func usage() {
 Usage:
   zta init [--agent NAME] [--dir DIR] [--policy] [--dry-run]   wire enforcement into a repo
   zta guard --agent <name> [--root DIR] [--policy FILE]   evaluate one operation from stdin (hook tier)
-  zta run [--backend shim|docker] [--image IMG] -- <cmd...>  launch a command in the sandbox tier
+  zta run [--backend shim|docker] [--image IMG] [--policy FILE] -- <cmd...>  launch a command in the sandbox tier
   zta audit [DIR] [--strict]                              score agent config against the control catalog
   zta log [--no-follow] [--blocked|--allowed] [-n N]      tail the decision audit log (live by default)
   zta version                                             print version
   zta help                                                show this help
 
 Adapters: %s
-`, version, strings.Join(adapter.Names(), ", "))
+`, versionString(), strings.Join(adapter.Names(), ", "))
 }
 
 // cmdInit wires zta enforcement into a repo for a coding agent and scaffolds the
@@ -118,7 +157,8 @@ func cmdGuard(args []string) {
 	fs := flag.NewFlagSet("guard", flag.ExitOnError)
 	agentName := fs.String("agent", "claude-code", "coding agent whose protocol to speak")
 	root := fs.String("root", defaultRoot(), "project root used to scope policy-integrity protection")
-	policyFile := fs.String("policy", os.Getenv("ZTA_POLICY"), "optional JSON policy file overriding defaults")
+	policyFile := fs.String("policy", "", "optional JSON policy file overriding defaults")
+	projectPolicyRoot := fs.String("project-policy-root", "", "base64url project root whose zta.json policy is required")
 	askMode := fs.String("ask", askModeDefault(), "how to handle an ask verdict: native | deny")
 	fs.Parse(args)
 
@@ -138,14 +178,20 @@ func cmdGuard(args []string) {
 		os.Exit(2)
 	}
 
-	pol, err := policy.Load(*policyFile, true)
+	effectivePolicy := effectivePolicyFile(*policyFile, *projectPolicyRoot)
+	selectedPolicy, selectedRoot, err := resolvePolicySelection(effectivePolicy, *projectPolicyRoot, *root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "zta: policy selection failed, blocking: %v\n", err)
+		os.Exit(2)
+	}
+	pol, err := policy.Load(selectedPolicy, selectedPolicy == "")
 	if err != nil {
 		// Cannot load policy → fail closed.
 		fmt.Fprintf(os.Stderr, "zta: policy load failed, blocking: %v\n", err)
 		os.Exit(2)
 	}
-	pol.ProjectRoot = *root
-	pol.PolicyPath = absPath(*policyFile)
+	pol.ProjectRoot = selectedRoot
+	pol.PolicyPath = selectedPolicy
 
 	ev, err := a.Parse(os.Stdin)
 	if err == adapter.ErrPassthrough {
@@ -178,7 +224,8 @@ func askModeDefault() string {
 func cmdRun(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	root := fs.String("root", defaultRoot(), "project root used to scope policy-integrity protection")
-	policyFile := fs.String("policy", os.Getenv("ZTA_POLICY"), "optional JSON policy file overriding defaults")
+	policyFile := fs.String("policy", "", "optional JSON policy file overriding defaults")
+	projectPolicyRoot := fs.String("project-policy-root", "", "base64url project root whose zta.json policy is required")
 	backend := fs.String("backend", "shim", "enforcement backend: shim | docker")
 	image := fs.String("image", "", "container image (docker backend)")
 	network := fs.String("network", "none", "container network mode (docker backend); use bridge if the agent CLI runs in the container and must reach its model backend")
@@ -193,18 +240,30 @@ func cmdRun(args []string) {
 		fmt.Fprintln(os.Stderr, "zta run: nothing to run\nusage: zta run [--backend shim|docker] [flags] -- <command...>")
 		os.Exit(2)
 	}
+	effectivePolicy := effectivePolicyFile(*policyFile, *projectPolicyRoot)
+	selectedPolicy, selectedRoot, err := resolvePolicySelection(effectivePolicy, *projectPolicyRoot, *root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "zta run: policy selection failed: %v\n", err)
+		os.Exit(2)
+	}
+	if selectedPolicy != "" {
+		if _, err := policy.Load(selectedPolicy, false); err != nil {
+			fmt.Fprintf(os.Stderr, "zta run: policy load failed: %v\n", err)
+			os.Exit(2)
+		}
+	}
 
 	var code int
-	var err error
+	err = nil
 	switch *backend {
 	case "shim", "":
-		code, err = sandbox.Run(cmd, sandbox.Options{PolicyFile: *policyFile, Root: *root})
+		code, err = sandbox.Run(cmd, sandbox.Options{PolicyFile: selectedPolicy, Root: selectedRoot})
 	case "docker":
 		code, err = sandbox.RunDocker(cmd, sandbox.DockerOptions{
 			Image:       *image,
-			Root:        absPath(*root),
+			Root:        absPath(selectedRoot),
 			Network:     *network,
-			PolicyFile:  absPath(*policyFile),
+			PolicyFile:  selectedPolicy,
 			ExtraMounts: mounts,
 			MaskSecrets: *maskSecrets,
 			TTY:         *tty,
@@ -238,6 +297,52 @@ func absPath(p string) string {
 		return abs
 	}
 	return p
+}
+
+func effectivePolicyFile(flagValue, projectPolicyRoot string) string {
+	if flagValue != "" || projectPolicyRoot != "" {
+		return flagValue
+	}
+	return os.Getenv("ZTA_POLICY")
+}
+
+// resolvePolicySelection resolves an explicit policy or a generated project
+// trust anchor. Only no selection permits compiled defaults.
+func resolvePolicySelection(policyFile, encodedRoot, root string) (string, string, error) {
+	if policyFile != "" && encodedRoot != "" {
+		return "", "", fmt.Errorf("--policy/ZTA_POLICY conflicts with --project-policy-root")
+	}
+	if encodedRoot != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(encodedRoot)
+		if err != nil {
+			return "", "", fmt.Errorf("decode project policy root: %w", err)
+		}
+		projectRoot := string(decoded)
+		if projectRoot == "" || strings.ContainsRune(projectRoot, 0) || !filepath.IsAbs(projectRoot) || filepath.Clean(projectRoot) != projectRoot {
+			return "", "", fmt.Errorf("project policy root must be a clean absolute path")
+		}
+		currentRoot, err := filepath.Abs(root)
+		if err != nil {
+			return "", "", fmt.Errorf("resolve current project root: %w", err)
+		}
+		currentRoot, err = filepath.EvalSymlinks(currentRoot)
+		if err != nil {
+			return "", "", fmt.Errorf("resolve current project root symlinks: %w", err)
+		}
+		rel, err := filepath.Rel(projectRoot, filepath.Clean(currentRoot))
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", "", fmt.Errorf("project policy root is stale; run zta init --policy again")
+		}
+		return filepath.Join(projectRoot, "zta.json"), projectRoot, nil
+	}
+	if policyFile == "" {
+		return "", root, nil
+	}
+	abs, err := filepath.Abs(policyFile)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve policy path: %w", err)
+	}
+	return filepath.Clean(abs), root, nil
 }
 
 // cmdAudit scores a repository's agent configuration against the Foundation

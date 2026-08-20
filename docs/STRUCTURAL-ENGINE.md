@@ -233,7 +233,7 @@ tree, and stage 2 must fold over it.
 
 ### The gaps the red team records
 
-`redteam/cases.json` carries thirteen cases marked `gap`, and
+`redteam/cases.json` carries fourteen cases marked `gap`, and
 `redteam/baseline.json` fails CI if any of them changes without a reviewed edit.
 Five are the exec wrappers listed under "Do not claim completeness". Three are
 PowerShell. The rest predate this work.

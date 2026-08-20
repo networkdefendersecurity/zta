@@ -50,7 +50,10 @@ Every agent operation an adapter cares about collapses into one shape
 | `URL` | target URL, for `network` (e.g. `WebFetch`) |
 | `Tool` | tool name, for `mcp` (e.g. `mcp__github__create_issue`) |
 | `Agent` | originating agent id |
-| `Raw` | original tool input, for logging/debugging |
+| `Session` | agent session id, for audit attribution |
+| `Cwd` | agent working directory, for relative path resolution |
+| `Shell` | command language, when the adapter can identify it |
+| `PermissionMode` | agent permission mode, used to decide if a human can answer an `Ask` |
 
 A new operation class (the `network` and `mcp` actions were added this way)
 becomes a new `Action` plus the rules that evaluate it — added in one place,
@@ -109,11 +112,11 @@ resolves the path before asking and never lets a relative path reach it.
 
 ### Protecting the active policy file
 
-`ProtectWrite`'s `.claude/`/`.zta/` patterns exist to stop an agent editing its
-own guardrails, but they only match those two directory names. A repo running
-on a custom `--policy`/`ZTA_POLICY` file — the common case, since `zta init
+`ProtectWrite` covers `.claude/`, `.codex/`, `.cursor/`, `.github/hooks/`, and
+`.zta/`. These patterns stop an agent from editing its own guardrails. A repo
+running on a custom `--policy`/`ZTA_POLICY` file — the common case, since `zta init
 --policy` scaffolds a bare `zta.json` at the project root — has a policy file
-that matches *neither* pattern, so `ProtectWrite` never sees it. Nothing else
+that matches none of these patterns, so `ProtectWrite` never sees it. Nothing else
 stopped a `Write` tool call from rewriting that file (e.g. appending itself to
 `AllowMCP`) and having the change take effect on the agent's very next tool
 call, since `zta guard` reloads the policy fresh on every invocation — nothing
@@ -231,6 +234,12 @@ stdin, so the dangerous operand is absent from the command text. Unwrapping
 `echo / | xargs rm -rf` would produce a tidy `rm -rf` with no operand, which
 reads as harmless. These are poisoned instead.
 
+Wrapper option grammar is explicit. A known flag can consume zero or one
+arguments. `--` ends option parsing. An unknown option, missing value, or
+unsupported execution mode poisons the wrapper boundary. The engine returns
+`Ask` instead of guessing. This also prevents poisoned analysis from vetoing a
+text denial.
+
 Resource caps bound the work. Input size, recursion depth, and invocation count
 each fail closed by setting `Truncated`, which callers must read as "unknown".
 A parse error is returned as an error, never as an empty result: an attacker can
@@ -298,6 +307,12 @@ operations the guard does not gate (e.g. a tool type with no policy implications
 which the CLI treats as allow. `Respond` receives both streams because agents
 disagree on where the verdict goes — some read a message from stderr plus the
 exit code, others read a JSON object from stdout.
+
+Each adapter accepts exactly one non-null JSON value. Unknown fields remain
+valid for schema compatibility. A recognized operation must provide its
+required typed fields. A parse error exits 2. Empty write content remains valid
+when the content field exists. Copilot checks the MCP prefix before its generic
+tool-name heuristics, so an MCP tool cannot become a write or exec event.
 
 Four hook adapters ship, each speaking its agent's exact protocol (verified
 against 2026 docs):
@@ -407,8 +422,10 @@ user-supplied image carrying the agent's toolchain.
 
 `zta guard` is the hook-tier entrypoint:
 
-1. Resolve the adapter (`--agent`), load policy (`--policy`, defaults if absent),
-   set `ProjectRoot` (`--root`).
+1. Resolve the adapter and policy selection. `--policy` selects an explicit
+   file. `--project-policy-root` decodes an absolute root and requires its
+   `zta.json`. Compiled defaults apply only when neither option is present.
+   A selected policy that is missing or invalid blocks.
 2. `adapter.Parse(stdin)`:
    - `ErrPassthrough` → exit 0 (not gated).
    - other error → exit 2 (**fail closed** — unparseable gated payload).
@@ -424,11 +441,24 @@ computes the changes (so `--dry-run` can preview them) and `Apply` writes them:
   re-serialized, so existing keys (permissions, other hooks) are preserved rather
   than dropped. Idempotent: a run that finds an existing `zta guard` command
   skips it.
-- **CLAUDE.md** is scaffolded from a template when absent (satisfies GV-01).
+- **Claude Code** uses `.claude/settings.json`.
+- **Codex** uses `.codex/hooks.json`.
+- **Cursor** uses `.cursor/hooks.json`.
+- **Copilot** uses `.github/hooks/zta.json`.
+- **AGENTS.md** is scaffolded when neither it nor a legacy `CLAUDE.md` exists.
+  Existing policy files remain unchanged. The posture audit accepts either file
+  for GV-01.
 - **`--policy`** writes `zta.json` by marshaling `policy.Default()`, so users see
-  and can edit exactly what is enforced.
-- **Non-hookable agents** (Cursor, Codex, …) get sandbox-tier guidance
-  (`zta run -- <agent>`) instead of a hook that wouldn't fire.
+  and can edit exactly what is enforced. It also updates the generated hook
+  with a base64url token for the canonical absolute project root. The token is
+  safe in each supported shell field and does not depend on hook working
+  directory.
+- Existing exact ZTA-generated hooks upgrade during `zta init --policy`.
+  Customized ZTA commands require `--force`. Unrelated hooks remain unchanged.
+- A repository move makes the generated root stale. Re-run `zta init --policy`
+  after a move. Runtime policy loading fails closed until the token is current.
+- **Windsurf** has no supported blocking hook. It gets sandbox-tier guidance
+  with the same project-policy token when `--policy` is selected.
 
 `init` deliberately does not fake full compliance — it wires enforcement and
 points the user to `zta audit` for the remaining gaps (logging, subagent scoping,
@@ -473,14 +503,14 @@ scorecard, exiting non-zero on any repo-scope `FAIL` so CI can gate AI-generated
 changes. It is a dependency-free Go port of the original `zt-audit/` Python tool,
 verified to produce the same scorecard.
 
-`Evaluate(root)` inspects `.claude/settings.json`, the subagent definitions, and
-`CLAUDE.md`. Each repo-scope check recognizes enforcement wired either as
+`Evaluate(root)` inspects all supported agent hook files. It also inspects the
+subagent definitions and `AGENTS.md` or `CLAUDE.md`. Each repo-scope check recognizes enforcement wired either as
 `zta guard` / `zta run` **or** as the legacy bash hooks, so it works during and
 after migration. Controls requiring out-of-band verification are reported
 `MANUAL` (e.g. AC-03 isolation); those out of repo scope (behavioral monitoring,
-agent identity, org incident response) are `N/A`. Logging controls (OA-01/02)
-currently rely on the legacy logging hook — they will be satisfied by zta's own
-logging once that lands.
+agent identity, org incident response) are `N/A`. A repository wired to `zta`
+passes OA-01 and OA-02 because `zta` records each gated decision with agent and
+session attribution.
 
 ## Network & MCP gating
 

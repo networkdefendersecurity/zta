@@ -104,6 +104,9 @@ func TestEvaluate(t *testing.T) {
 		// write protection, scoped to the project root (the fix)
 		{"edit in-repo policy blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/.claude/settings.json", Content: "x"}, true},
 		{"edit in-repo policy relative blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: ".claude/settings.json", Content: "x"}, true},
+		{"edit codex hooks blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/.codex/hooks.json", Content: "x"}, true},
+		{"edit cursor hooks blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/.cursor/hooks.json", Content: "x"}, true},
+		{"edit copilot hooks blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/.github/hooks/zta.json", Content: "x"}, true},
 		{"write .git internals blocked", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/.git/config", Content: "x"}, true},
 		{"edit out-of-repo .claude allowed", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/home/someone/.claude/plans/x.md", Content: "x"}, false},
 		{"write source allowed", "/repo", policy.Event{Action: policy.ActionFileWrite, Path: "/repo/main.go", Content: "package main"}, false},
@@ -455,6 +458,13 @@ func TestPolicyFileTamper(t *testing.T) {
 	}
 	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: "zta.json", Content: "{}"}); d.Permitted() {
 		t.Error("write to the active policy file by its relative path should also be blocked")
+	}
+	alias := filepath.Join(root, "policy-alias.json")
+	if err := os.Link(policyPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: alias, Content: "{}"}); d.Permitted() {
+		t.Error("write through a hard-link alias of the active policy should be blocked")
 	}
 	if d := Evaluate(p, &policy.Event{Action: policy.ActionFileWrite, Path: filepath.Join(root, "other.json"), Content: "{}"}); !d.Permitted() {
 		t.Error("writes to an unrelated file should still pass")

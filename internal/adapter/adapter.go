@@ -5,7 +5,9 @@
 package adapter
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -16,6 +18,50 @@ import (
 // ErrPassthrough signals that an event is outside the policy's scope (e.g. a
 // tool this guard doesn't gate) and should be allowed without evaluation.
 var ErrPassthrough = errors.New("event not subject to policy")
+
+const maxHookPayloadBytes = 16 << 20
+
+// DecodeJSON reads exactly one non-null JSON value. Hook invocations carry one
+// operation, so trailing data is ambiguous and must not be ignored.
+func DecodeJSON(r io.Reader, dst any) error {
+	limited := &io.LimitedReader{R: r, N: maxHookPayloadBytes + 1}
+	dec := json.NewDecoder(limited)
+	if err := dec.Decode(dst); err != nil {
+		if limited.N == 0 {
+			return fmt.Errorf("hook payload exceeds %d bytes", maxHookPayloadBytes)
+		}
+		return err
+	}
+	var extra json.RawMessage
+	err := dec.Decode(&extra)
+	if limited.N == 0 {
+		return fmt.Errorf("hook payload exceeds %d bytes", maxHookPayloadBytes)
+	}
+	if err != io.EOF {
+		if err == nil {
+			return errors.New("hook payload contains more than one JSON value")
+		}
+		return fmt.Errorf("trailing hook payload data: %w", err)
+	}
+	return nil
+}
+
+// StringField returns a required string field. Empty strings are accepted only
+// for fields such as write content where an empty value is a valid operation.
+func StringField(m map[string]any, key string, allowEmpty bool) (string, error) {
+	v, exists := m[key]
+	if !exists {
+		return "", fmt.Errorf("missing required field %q", key)
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("field %q must be a string", key)
+	}
+	if !allowEmpty && s == "" {
+		return "", fmt.Errorf("field %q must not be empty", key)
+	}
+	return s, nil
+}
 
 // Adapter wires one agent's interception protocol to the engine.
 type Adapter interface {
@@ -35,24 +81,62 @@ type Adapter interface {
 // tool_input object — to a normalized Event. It returns ErrPassthrough for tools
 // the policy does not gate. Shared by the claude-code and codex adapters.
 func ClaudeStyleEvent(agent, toolName string, toolInput map[string]any) (*policy.Event, error) {
-	get := func(k string) string { s, _ := toolInput[k].(string); return s }
+	if toolName == "" {
+		return nil, errors.New("missing required tool name")
+	}
 	ev := &policy.Event{Agent: agent}
 	switch toolName {
 	case "Bash":
 		// The Bash tool contract is a POSIX shell on every platform these
 		// agents run on, including Windows, where they use a bundled bash
 		// rather than PowerShell.
-		ev.Action, ev.Command, ev.Shell = policy.ActionExec, get("command"), "posix"
+		command, err := StringField(toolInput, "command", false)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Command, ev.Shell = policy.ActionExec, command, "posix"
 	case "Read":
-		ev.Action, ev.Path = policy.ActionFileRead, get("file_path")
+		path, err := StringField(toolInput, "file_path", false)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path = policy.ActionFileRead, path
 	case "Write":
-		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, get("file_path"), get("content")
+		path, err := StringField(toolInput, "file_path", false)
+		if err != nil {
+			return nil, err
+		}
+		content, err := StringField(toolInput, "content", true)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, path, content
 	case "Edit":
-		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, get("file_path"), get("new_string")
+		path, err := StringField(toolInput, "file_path", false)
+		if err != nil {
+			return nil, err
+		}
+		content, err := StringField(toolInput, "new_string", true)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, path, content
 	case "NotebookEdit":
-		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, get("notebook_path"), get("new_source")
+		path, err := StringField(toolInput, "notebook_path", false)
+		if err != nil {
+			return nil, err
+		}
+		content, err := StringField(toolInput, "new_source", true)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, path, content
 	case "WebFetch":
-		ev.Action, ev.URL = policy.ActionNetwork, get("url")
+		url, err := StringField(toolInput, "url", false)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.URL = policy.ActionNetwork, url
 	default:
 		// MCP tool calls are named mcp__<server>__<tool>; gate them by name.
 		if strings.HasPrefix(toolName, "mcp__") {

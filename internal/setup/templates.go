@@ -1,9 +1,9 @@
 package setup
 
-// claudeMDTemplate is a minimal zero-trust acceptable-use policy scaffolded by
-// `zta init` when a repo has no CLAUDE.md. It is intentionally short; teams
-// extend it with project-specific rules.
-const claudeMDTemplate = `# Acceptable use policy for AI coding agents
+// agentPolicyTemplate is a minimal zero-trust acceptable-use policy scaffolded
+// by `zta init` when a repo has no AGENTS.md or legacy CLAUDE.md. Teams can add
+// project-specific rules.
+const agentPolicyTemplate = `# Acceptable use policy for AI coding agents
 
 This repository runs under a zero-trust policy for AI coding agents, enforced by
 ` + "`zta`" + ` (https://github.com/networkdefendersecurity/zta). While operating here,

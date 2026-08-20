@@ -13,6 +13,7 @@
 package pathgate
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -137,8 +138,13 @@ func policyFileTamper(p *policy.Policy, path string) (policy.Decision, bool) {
 	if p.PolicyPath == "" || path == "" {
 		return policy.Decision{}, false
 	}
-	if path != ResolveRoot(p.PolicyPath) {
-		return policy.Decision{}, false
+	policyPath := ResolveRoot(p.PolicyPath)
+	if path != policyPath {
+		pathInfo, pathErr := os.Stat(path)
+		policyInfo, policyErr := os.Stat(policyPath)
+		if pathErr != nil || policyErr != nil || !os.SameFile(pathInfo, policyInfo) {
+			return policy.Decision{}, false
+		}
 	}
 	return policy.Decision{
 		Outcome: policy.OutcomeDeny,

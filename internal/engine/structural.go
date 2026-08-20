@@ -74,6 +74,12 @@ type structuralVerdict struct {
 	ArgvHit *policy.Rule
 }
 
+var wrapperBoundaryRule = &policy.CommandRule{
+	Name:    "wrapper-boundary-unresolved",
+	Control: "AC-01",
+	Reason:  "wrapper option grammar does not reveal a safe command boundary",
+}
+
 // redirectWrite checks every write redirect against the path rules a declared
 // write reaches. A redirect never appears in argv, so `echo x > /etc/hosts` was
 // otherwise just exec text. Only a resolved target is checked: an unresolved
@@ -110,6 +116,9 @@ func evalStructural(p *policy.Policy, e *policy.Event, res *shellast.Result) str
 	if base == "" {
 		base = root
 	}
+	if why := wrapperBoundaryIssue(res); why != "" {
+		v.Ask, v.AskWhy = wrapperBoundaryRule, why
+	}
 	// A text rule may be overturned only when every structural rule that claims
 	// it comes back clean. With more than one claimant, vetoing on the first
 	// clean answer would discard the others: one rule proving "no sed -i writes
@@ -140,6 +149,20 @@ func evalStructural(p *policy.Policy, e *policy.Event, res *shellast.Result) str
 	v.Redirect = redirectWrite(p, e, res)
 	v.ArgvHit = argvUnion(p, res, v.Vetoes)
 	return v
+}
+
+func wrapperBoundaryIssue(res *shellast.Result) string {
+	for _, in := range res.Invocations {
+		for _, arg := range in.Argv {
+			if strings.HasPrefix(arg.Reason, "unknown-wrapper-option:") ||
+				strings.HasPrefix(arg.Reason, "missing-wrapper-option-value:") ||
+				strings.HasPrefix(arg.Reason, "unresolved-wrapper-option-value:") ||
+				strings.HasPrefix(arg.Reason, "unsupported-wrapper-mode:") {
+				return arg.Reason
+			}
+		}
+	}
+	return ""
 }
 
 // prove decides what the rule established about the command, and why it could

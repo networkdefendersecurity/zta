@@ -39,6 +39,15 @@ func runHook(t *testing.T, agent, payload string) (code int, stdout, stderr stri
 	return code, out.String(), errb.String()
 }
 
+func parseHook(t *testing.T, agent, payload string) (*policy.Event, error) {
+	t.Helper()
+	a, ok := adapter.Get(agent)
+	if !ok {
+		t.Fatalf("no adapter registered for %q", agent)
+	}
+	return a.Parse(strings.NewReader(payload))
+}
+
 func TestAllAdaptersRegistered(t *testing.T) {
 	for _, name := range []string{"claude-code", "codex", "cursor", "copilot"} {
 		if _, ok := adapter.Get(name); !ok {
@@ -120,5 +129,112 @@ func TestCopilot(t *testing.T) {
 	// edit tool: content scanned for secrets.
 	if code, _, _ := runHook(t, "copilot", `{"toolName":"edit","toolArgs":{"path":"a.go","content":"k=\"AKIAIOSFODNN7EXAMPLE\""}}`); code != 2 {
 		t.Errorf("copilot edit secret: code=%d want 2", code)
+	}
+}
+
+func TestAdaptersRejectMalformedRecognizedPayloads(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex", "cursor", "copilot"} {
+		t.Run(agent+" null", func(t *testing.T) {
+			if _, err := parseHook(t, agent, `null`); err == nil || err == adapter.ErrPassthrough {
+				t.Fatalf("null payload error = %v, want blocking parse error", err)
+			}
+		})
+	}
+
+	cases := []struct {
+		name, agent, payload string
+	}{
+		{"claude missing command", "claude-code", `{"tool_name":"Bash","tool_input":{}}`},
+		{"claude empty read path", "claude-code", `{"tool_name":"Read","tool_input":{"file_path":""}}`},
+		{"claude missing write content", "claude-code", `{"tool_name":"Write","tool_input":{"file_path":"x"}}`},
+		{"codex missing patch", "codex", `{"tool_name":"apply_patch","tool_input":{}}`},
+		{"cursor conflicting selectors", "cursor", `{"command":"ls","tool_name":"Bash","tool_input":{"command":"ls"}}`},
+		{"copilot missing command", "copilot", `{"toolName":"bash","toolArgs":{}}`},
+		{"copilot wrong content type", "copilot", `{"toolName":"write","toolArgs":{"path":"x","content":3}}`},
+		{"copilot missing path", "copilot", `{"toolName":"write","toolArgs":{"content":"x"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseHook(t, tc.agent, tc.payload); err == nil || err == adapter.ErrPassthrough {
+				t.Fatalf("parse error = %v, want blocking parse error", err)
+			}
+		})
+	}
+}
+
+func TestAdaptersRequireOneJSONValue(t *testing.T) {
+	payloads := map[string]string{
+		"claude-code": `{"tool_name":"Bash","tool_input":{"command":"ls"}}`,
+		"codex":       `{"tool_name":"Bash","tool_input":{"command":"ls"}}`,
+		"cursor":      `{"command":"ls"}`,
+		"copilot":     `{"toolName":"bash","toolArgs":{"command":"ls"}}`,
+	}
+	for agent, payload := range payloads {
+		t.Run(agent, func(t *testing.T) {
+			if _, err := parseHook(t, agent, payload+" \n\t"); err != nil {
+				t.Fatalf("trailing whitespace rejected: %v", err)
+			}
+			if _, err := parseHook(t, agent, payload+` {}`); err == nil {
+				t.Fatal("second JSON value accepted")
+			}
+		})
+	}
+}
+
+func TestAdapterPayloadSizeIsBounded(t *testing.T) {
+	payload := `{"tool_name":"Bash","tool_input":{"command":"` + strings.Repeat("x", 17<<20) + `"}}`
+	if _, err := parseHook(t, "claude-code", payload); err == nil {
+		t.Fatal("oversized hook payload accepted")
+	}
+}
+
+func TestAdaptersPreserveValidEmptyWrites(t *testing.T) {
+	cases := []struct {
+		agent, payload string
+	}{
+		{"claude-code", `{"tool_name":"Write","tool_input":{"file_path":"empty.txt","content":""}}`},
+		{"claude-code", `{"tool_name":"Edit","tool_input":{"file_path":"empty.txt","new_string":""}}`},
+		{"cursor", `{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"empty.ipynb","new_source":""}}`},
+		{"copilot", `{"toolName":"write","toolArgs":{"path":"empty.txt","content":""}}`},
+	}
+	for _, tc := range cases {
+		ev, err := parseHook(t, tc.agent, tc.payload)
+		if err != nil {
+			t.Errorf("%s empty write rejected: %v", tc.agent, err)
+			continue
+		}
+		if ev.Content != "" || ev.Path == "" {
+			t.Errorf("%s normalized path=%q content=%q", tc.agent, ev.Path, ev.Content)
+		}
+	}
+}
+
+func TestUnknownToolsPassThrough(t *testing.T) {
+	for agent, payload := range map[string]string{
+		"claude-code": `{"tool_name":"Search","tool_input":{}}`,
+		"codex":       `{"tool_name":"Search","tool_input":{}}`,
+		"cursor":      `{"tool_name":"Search","tool_input":{}}`,
+		"copilot":     `{"toolName":"search","toolArgs":{}}`,
+	} {
+		if _, err := parseHook(t, agent, payload); err != adapter.ErrPassthrough {
+			t.Errorf("%s unknown tool error = %v, want ErrPassthrough", agent, err)
+		}
+	}
+}
+
+func TestCopilotMCPClassificationPrecedesHeuristics(t *testing.T) {
+	for _, tool := range []string{
+		"mcp__github__create_issue",
+		"mcp__runner__run_task",
+		"mcp__docs__read_page",
+		"mcp__web__fetch_url",
+	} {
+		ev, err := parseHook(t, "copilot", `{"toolName":"`+tool+`","toolArgs":{}}`)
+		if err != nil {
+			t.Fatalf("%s parse: %v", tool, err)
+		}
+		if ev.Action != policy.ActionMCP || ev.Tool != tool {
+			t.Errorf("%s normalized as action=%q tool=%q", tool, ev.Action, ev.Tool)
+		}
 	}
 }

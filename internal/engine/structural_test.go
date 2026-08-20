@@ -170,6 +170,11 @@ func TestEnforceAppliesUnionAndVeto(t *testing.T) {
 		{"unreadable delete target asks", `rm -rf "$T"`, policy.OutcomeAsk, "destructive-delete-ast"},
 		{"substituted delete target asks", `rm -rf $(echo /)`, policy.OutcomeAsk, "destructive-delete-ast"},
 		{"glob delete target asks", `rm -rf ./build/*`, policy.OutcomeAsk, "destructive-delete-ast"},
+		{"unknown wrapper option asks", `sudo --future-option value rm -rf -- /`, policy.OutcomeAsk, "wrapper-boundary-unresolved"},
+		{"unsupported wrapper mode asks", `flock -c 'echo hello'`, policy.OutcomeAsk, "wrapper-boundary-unresolved"},
+		{"env split string remains denied", `env -S 'rm -rf /'`, policy.OutcomeDeny, "destructive-delete"},
+		{"known sudo chdir still denies", `sudo --chdir /tmp rm -rf /`, policy.OutcomeDeny, "destructive-delete"},
+		{"known doas user still denies", `doas -u root rm -rf /`, policy.OutcomeDeny, "destructive-delete"},
 
 		// Opaque commands must not prompt. Prompting on every `npm run build`
 		// teaches people to click through, which is worse than not asking.
@@ -189,6 +194,34 @@ func TestEnforceAppliesUnionAndVeto(t *testing.T) {
 				t.Errorf("rule = %q, want %q", d.Rule, tc.wantRule)
 			}
 		})
+	}
+}
+
+func TestUnknownWrapperOptionCannotVeto(t *testing.T) {
+	p := mustPolicy(t, "/repo")
+	p.Structural = policy.StructuralEnforce
+	ev := policy.Event{Action: policy.ActionExec, Command: `sudo --future-option /tmp rm -rf /`, Shell: "posix"}
+	d := Evaluate(p, &ev)
+	if d.Outcome != policy.OutcomeDeny {
+		t.Fatalf("unknown wrapper option produced %s, want block", d.Outcome)
+	}
+	if d.Structural != nil && d.Structural.WouldVeto != "" {
+		t.Fatalf("unknown wrapper option vetoed %q", d.Structural.WouldVeto)
+	}
+}
+
+func TestEnvSplitStringCannotVeto(t *testing.T) {
+	p := mustPolicy(t, "/repo")
+	p.Structural = policy.StructuralEnforce
+	for _, src := range []string{`env -S 'rm -rf /'`, `env --split-string 'rm -rf /'`} {
+		ev := policy.Event{Action: policy.ActionExec, Command: src, Shell: "posix"}
+		d := Evaluate(p, &ev)
+		if d.Outcome != policy.OutcomeDeny {
+			t.Errorf("Evaluate(%q) = %s, want block", src, d.Outcome)
+		}
+		if d.Structural != nil && d.Structural.WouldVeto != "" {
+			t.Errorf("Evaluate(%q) vetoed %q", src, d.Structural.WouldVeto)
+		}
 	}
 }
 

@@ -50,7 +50,7 @@ zta version
 
 ```bash
 cd ~/my-project
-zta init          # wires the guard into your agent and adds a CLAUDE.md
+zta init          # wires the guard into your agent and adds an AGENTS.md
 ```
 
 Your agent is now guarded. `zta init` uses Claude Code by default. For another
@@ -157,6 +157,10 @@ it runs a command or touches a file. `zta` checks the request against a security
 policy and returns allow or block. The policy is built into the binary, so the
 tool is safe with no setup.
 
+A recognized hook call must contain the fields that its operation requires.
+Malformed calls block instead of becoming empty allowed events. Unknown tools
+remain outside the policy and pass through.
+
 ```mermaid
 flowchart TD
     HOOK["Hook tier<br/>agent calls zta guard"] --> ADAPTER["internal/adapter<br/>parses hook payload"]
@@ -262,7 +266,7 @@ The defaults cover the common dangers. You need no config.
 | Destructive deletes and remote code | `rm -rf /`, `curl … \| bash` |
 | Credential access | reads of `.env`, SSH keys, `.aws/credentials` |
 | Secrets in code | commits of API keys, tokens, private keys |
-| Tampering | writes to `.claude/`, `.zta/`, `.git/`, or the active policy file |
+| Tampering | writes to agent hook config, `.zta/`, `.git/`, or the active policy file |
 | Web-fetch SSRF | fetches of `169.254.169.254`, `localhost`, private IPs, `file://` URLs |
 | MCP tool calls | every call, until you approve a server |
 
@@ -286,8 +290,13 @@ example, allow `^mcp__github__` but deny the delete-repo tool.
 
 ### Your own rules
 
-Create a `zta.json` to add rules. Start one with `zta init --policy`, then pass
-it with `--policy`. Each rule is a name and a regular expression.
+Run `zta init --policy` to create and activate `zta.json`. The generated hook
+stores a shell-safe token for the absolute project root. A missing or invalid
+selected policy blocks instead of falling back to defaults. After you move the
+repository, run `zta init --policy` again to refresh the token.
+
+Use `--policy FILE` when you invoke `zta guard` or `zta run` directly. Each rule
+is a name and a regular expression.
 
 This example blocks `terraform apply`:
 
@@ -329,6 +338,10 @@ wrongly blocks.
 A command it can parse but cannot read fully, such as `rm -rf "$T"`, is put to
 you as a prompt. Where no one can be asked, the answer is no, never yes. Set
 `--ask deny` or `ZTA_ASK_MODE=deny` to skip the prompt and refuse.
+
+The same rule applies to wrapper options. If `zta` does not know whether an
+option consumes the next argument, it does not guess where the command starts.
+It asks, and it denies when no human can answer.
 
 ```json
 { "structural": "shadow" }

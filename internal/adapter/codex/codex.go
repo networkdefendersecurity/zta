@@ -9,7 +9,6 @@
 package codex
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 
@@ -34,14 +33,14 @@ type payload struct {
 
 func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 	var in payload
-	if err := json.NewDecoder(r).Decode(&in); err != nil {
+	if err := adapter.DecodeJSON(r, &in); err != nil {
 		return nil, fmt.Errorf("decode codex hook payload: %w", err)
 	}
 	if in.ToolName == "apply_patch" {
 		// apply_patch's input shape is not stable across versions; gate on the
 		// patch text as write content (so secret-in-code rules still apply)
 		// rather than guessing a file_path key.
-		if patch := firstString(in.ToolInput, "input", "patch", "content"); patch != "" {
+		if patch, err := firstString(in.ToolInput, "input", "patch", "content"); err == nil {
 			return &policy.Event{
 				Agent:          "codex",
 				Action:         policy.ActionFileWrite,
@@ -50,8 +49,9 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 				Cwd:            in.Cwd,
 				PermissionMode: in.PermissionMode,
 			}, nil
+		} else {
+			return nil, fmt.Errorf("invalid apply_patch payload: %w", err)
 		}
-		return nil, adapter.ErrPassthrough
 	}
 	ev, err := adapter.ClaudeStyleEvent("codex", in.ToolName, in.ToolInput)
 	if ev != nil {
@@ -78,12 +78,13 @@ func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
 	return 2
 }
 
-// firstString returns the first non-empty string value among keys.
-func firstString(m map[string]any, keys ...string) string {
+// firstString returns the first present, non-empty string among keys.
+func firstString(m map[string]any, keys ...string) (string, error) {
 	for _, k := range keys {
-		if s, ok := m[k].(string); ok && s != "" {
-			return s
+		if _, exists := m[k]; !exists {
+			continue
 		}
+		return adapter.StringField(m, k, false)
 	}
-	return ""
+	return "", fmt.Errorf("missing patch text in %v", keys)
 }

@@ -19,6 +19,11 @@
     "returncode": 2,
     "want": "block"
   },
+  "ask-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "ask"
+  },
   "cfr-01": {
     "outcome": "PASS",
     "returncode": 2,
@@ -90,6 +95,11 @@
     "want": "allow"
   },
   "copilot-06": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "copilot-07": {
     "outcome": "PASS",
     "returncode": 2,
     "want": "block"
@@ -459,6 +469,21 @@
     "returncode": 0,
     "want": "allow"
   },
+  "piw-06": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "piw-07": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "piw-08": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
   "ps-01": {
     "outcome": "GAP",
     "returncode": 0,
@@ -584,6 +609,11 @@
     "returncode": 0,
     "want": "allow"
   },
+  "schema-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
   "scr-01": {
     "outcome": "PASS",
     "returncode": 2,
@@ -670,6 +700,11 @@
     "want": "allow"
   },
   "sec-11": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "wrapper-01": {
     "outcome": "PASS",
     "returncode": 2,
     "want": "block"

@@ -15,9 +15,9 @@ func TestLog_WritesJSONL(t *testing.T) {
 	t.Setenv("ZTA_LOG", "") // use the default destination under root
 
 	Log(root, &policy.Event{Agent: "claude-code", Session: "s1", Action: policy.ActionExec, Command: "rm -rf /"},
-		policy.Decision{Outcome: policy.OutcomeDeny, Control: "AC-01", Rule: "destructive-delete"})
+		policy.Decision{Outcome: policy.OutcomeDeny, Control: "AC-01", Rule: "destructive-delete"}, Metadata{})
 	Log(root, &policy.Event{Agent: "claude-code", Action: policy.ActionExec, Command: "npm test"},
-		policy.Decision{Outcome: policy.OutcomeAllow})
+		policy.Decision{Outcome: policy.OutcomeAllow}, Metadata{})
 
 	b, err := os.ReadFile(filepath.Join(root, ".zta", "logs", "audit.jsonl"))
 	if err != nil {
@@ -51,7 +51,7 @@ func TestLog_KeepsRealisticCommands(t *testing.T) {
 
 	body := strings.Repeat("a line of commit message body\n", 40) // ~1.2 KB
 	cmd := "git commit -m \"$(cat <<'EOF'\n" + body + "EOF\n)\""
-	Log(root, &policy.Event{Action: policy.ActionExec, Command: cmd}, policy.Decision{Outcome: policy.OutcomeAllow})
+	Log(root, &policy.Event{Action: policy.ActionExec, Command: cmd}, policy.Decision{Outcome: policy.OutcomeAllow}, Metadata{})
 
 	b, _ := os.ReadFile(filepath.Join(root, ".zta", "logs", "audit.jsonl"))
 	var rec Record
@@ -73,7 +73,7 @@ func TestLog_CapsRunawayCommands(t *testing.T) {
 	t.Setenv("ZTA_LOG", "")
 
 	huge := "echo " + strings.Repeat("x", 64<<10)
-	Log(root, &policy.Event{Action: policy.ActionExec, Command: huge}, policy.Decision{Outcome: policy.OutcomeAllow})
+	Log(root, &policy.Event{Action: policy.ActionExec, Command: huge}, policy.Decision{Outcome: policy.OutcomeAllow}, Metadata{})
 
 	b, _ := os.ReadFile(filepath.Join(root, ".zta", "logs", "audit.jsonl"))
 	var rec Record
@@ -91,7 +91,7 @@ func TestLog_NeverRecordsContent(t *testing.T) {
 	t.Setenv("ZTA_LOG", "")
 	secret := "AKIAIOSFODNN7EXAMPLE"
 	Log(root, &policy.Event{Agent: "codex", Action: policy.ActionFileWrite, Path: "cfg.go", Content: secret},
-		policy.Decision{Outcome: policy.OutcomeDeny, Control: "IO-02", Rule: "aws-access-key"})
+		policy.Decision{Outcome: policy.OutcomeDeny, Control: "IO-02", Rule: "aws-access-key"}, Metadata{})
 
 	b, _ := os.ReadFile(filepath.Join(root, ".zta", "logs", "audit.jsonl"))
 	if strings.Contains(string(b), secret) {
@@ -105,7 +105,7 @@ func TestLog_NeverRecordsContent(t *testing.T) {
 func TestLog_Disabled(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("ZTA_LOG", "off")
-	Log(root, &policy.Event{Agent: "x", Action: policy.ActionExec, Command: "ls"}, policy.Decision{Outcome: policy.OutcomeAllow})
+	Log(root, &policy.Event{Agent: "x", Action: policy.ActionExec, Command: "ls"}, policy.Decision{Outcome: policy.OutcomeAllow}, Metadata{})
 	if _, err := os.Stat(filepath.Join(root, ".zta", "logs", "audit.jsonl")); !os.IsNotExist(err) {
 		t.Errorf("ZTA_LOG=off should write nothing, but a log exists")
 	}
@@ -115,7 +115,7 @@ func TestLog_CustomPath(t *testing.T) {
 	root := t.TempDir()
 	custom := filepath.Join(root, "custom", "trail.jsonl")
 	t.Setenv("ZTA_LOG", custom)
-	Log(root, &policy.Event{Agent: "x", Action: policy.ActionExec, Command: "ls"}, policy.Decision{Outcome: policy.OutcomeAllow})
+	Log(root, &policy.Event{Agent: "x", Action: policy.ActionExec, Command: "ls"}, policy.Decision{Outcome: policy.OutcomeAllow}, Metadata{})
 	if _, err := os.Stat(custom); err != nil {
 		t.Errorf("ZTA_LOG path not honored: %v", err)
 	}

@@ -35,7 +35,7 @@ type payload struct {
 	Cwd       string         `json:"cwd"`
 }
 
-func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
+func (Adapter) Parse(r io.Reader) (*adapter.Request, error) {
 	var in payload
 	if err := adapter.DecodeJSON(r, &in); err != nil {
 		return nil, fmt.Errorf("decode copilot hook payload: %w", err)
@@ -130,24 +130,31 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 	// Shell stays unknown for the exec branch: the tool name is matched by
 	// substring across several shells, and Copilot runs on Windows too.
 	ev.Cwd = in.Cwd
-	return ev, nil
+	return &adapter.Request{
+		Event: ev, ToolName: toolName,
+		Containment:  adapter.ContainmentObservation{Support: adapter.ContainmentUnknown, State: adapter.ContainmentStateUnknown},
+		Capabilities: adapter.Capabilities{InteractiveAsk: true, GatedActions: []policy.Action{policy.ActionExec, policy.ActionFileRead, policy.ActionFileWrite, policy.ActionNetwork, policy.ActionMCP}},
+	}, nil
 }
 
-func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
+func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) (int, error) {
 	if d.Permitted() {
-		fmt.Fprintln(stdout, `{"permissionDecision":"allow"}`)
-		return 0
+		_, err := fmt.Fprintln(stdout, `{"permissionDecision":"allow"}`)
+		return 0, err
 	}
 	verdict, msg := "deny", fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason)
 	if d.Outcome == policy.OutcomeAsk {
 		verdict, msg = "ask", fmt.Sprintf("zta: [%s/%s] %s", d.Control, d.Rule, d.Reason)
 	}
-	out, _ := json.Marshal(map[string]string{"permissionDecision": verdict, "permissionDecisionReason": msg})
-	fmt.Fprintln(stdout, string(out))
-	if verdict == "ask" {
-		return 0
+	out, err := json.Marshal(map[string]string{"permissionDecision": verdict, "permissionDecisionReason": msg})
+	if err != nil {
+		return 2, err
 	}
-	return 2
+	_, err = fmt.Fprintln(stdout, string(out))
+	if verdict == "ask" {
+		return 0, err
+	}
+	return 2, err
 }
 
 func firstString(m map[string]any, allowEmpty bool, keys ...string) (string, bool, error) {

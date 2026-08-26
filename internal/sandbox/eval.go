@@ -1,8 +1,5 @@
-// Package sandbox implements the OS-level enforcement tier. Where an agent has
-// no native hook, `zta run` launches it with a shim PATH that routes command
-// execution back through the policy engine before the real binary runs. This
-// file holds the pure, platform-independent evaluation logic; process launch and
-// exec live in run.go.
+// Package sandbox implements bypassable PATH interception for compatibility.
+// It is not process containment and does not replace a native harness hook.
 package sandbox
 
 import (
@@ -82,6 +79,6 @@ func invocationEvent(name string, args []string) *policy.Event {
 		Action:  policy.ActionExec,
 		Command: commandString(name, args),
 		Shell:   "posix",
-		Agent:   "sandbox",
+		Agent:   "path-shim",
 	}
 }

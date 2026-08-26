@@ -35,7 +35,7 @@ type payload struct {
 	Cwd       string         `json:"cwd"`
 }
 
-func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
+func (Adapter) Parse(r io.Reader) (*adapter.Request, error) {
 	var in payload
 	if err := adapter.DecodeJSON(r, &in); err != nil {
 		return nil, fmt.Errorf("decode cursor hook payload: %w", err)
@@ -75,24 +75,38 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 		ev.Session = in.SessionID
 		ev.Cwd = in.Cwd
 	}
-	return ev, err
+	if err != nil {
+		return nil, err
+	}
+	toolName := in.HookEvent
+	if in.ToolName != nil {
+		toolName = *in.ToolName
+	}
+	return &adapter.Request{
+		Event: ev, ToolName: toolName,
+		Containment:  adapter.ContainmentObservation{Support: adapter.ContainmentUnknown, State: adapter.ContainmentStateUnknown},
+		Capabilities: adapter.Capabilities{InteractiveAsk: true, GatedActions: []policy.Action{policy.ActionExec, policy.ActionFileRead, policy.ActionFileWrite, policy.ActionNetwork, policy.ActionMCP}},
+	}, nil
 }
 
-func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
+func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) (int, error) {
 	if d.Permitted() {
-		fmt.Fprintln(stdout, `{"permission":"allow"}`)
-		return 0
+		_, err := fmt.Fprintln(stdout, `{"permission":"allow"}`)
+		return 0, err
 	}
 	verdict, msg := "deny", fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason)
 	if d.Outcome == policy.OutcomeAsk {
 		verdict, msg = "ask", fmt.Sprintf("zta: [%s/%s] %s", d.Control, d.Rule, d.Reason)
 	}
-	out, _ := json.Marshal(map[string]string{"permission": verdict, "agent_message": msg, "user_message": msg})
-	fmt.Fprintln(stdout, string(out))
+	out, err := json.Marshal(map[string]string{"permission": verdict, "agent_message": msg, "user_message": msg})
+	if err != nil {
+		return 2, err
+	}
+	_, err = fmt.Fprintln(stdout, string(out))
 	if verdict == "ask" {
 		// A prompt cannot also be a block, so the exit-2 backstop is given up
 		// here. The JSON is the only signal.
-		return 0
+		return 0, err
 	}
-	return 2 // also blocks, keeping us fail-closed if the JSON is ignored
+	return 2, err // also blocks, keeping us fail-closed if the JSON is ignored
 }

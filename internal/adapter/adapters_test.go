@@ -2,6 +2,8 @@ package adapter_test
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -22,7 +24,7 @@ func runHook(t *testing.T, agent, payload string) (code int, stdout, stderr stri
 	if !ok {
 		t.Fatalf("no adapter registered for %q", agent)
 	}
-	ev, err := a.Parse(strings.NewReader(payload))
+	req, err := a.Parse(strings.NewReader(payload))
 	if err == adapter.ErrPassthrough {
 		return 0, "", "" // ungated → allow
 	}
@@ -35,11 +37,14 @@ func runHook(t *testing.T, agent, payload string) (code int, stdout, stderr stri
 	}
 	p.ProjectRoot = "/repo"
 	var out, errb bytes.Buffer
-	code = a.Respond(&out, &errb, engine.Evaluate(p, ev))
+	code, err = a.Respond(&out, &errb, engine.Evaluate(p, req.Event))
+	if err != nil {
+		t.Fatalf("%s respond: %v", agent, err)
+	}
 	return code, out.String(), errb.String()
 }
 
-func parseHook(t *testing.T, agent, payload string) (*policy.Event, error) {
+func parseHook(t *testing.T, agent, payload string) (*adapter.Request, error) {
 	t.Helper()
 	a, ok := adapter.Get(agent)
 	if !ok {
@@ -53,6 +58,18 @@ func TestAllAdaptersRegistered(t *testing.T) {
 		if _, ok := adapter.Get(name); !ok {
 			t.Errorf("adapter %q not registered", name)
 		}
+	}
+}
+
+func TestClaudeDecisionConformance(t *testing.T) {
+	if code, out, errOut := runHook(t, "claude-code", `{"tool_name":"Bash","tool_input":{"command":"npm test"}}`); code != 0 || out != "" || errOut != "" {
+		t.Fatalf("allow response = code %d stdout %q stderr %q", code, out, errOut)
+	}
+	if code, out, errOut := runHook(t, "claude-code", `{"tool_name":"Bash","tool_input":{"command":"rm -rf \"$T\""}}`); code != 0 || !strings.Contains(out, `"permissionDecision":"ask"`) || errOut != "" {
+		t.Fatalf("ask response = code %d stdout %q stderr %q", code, out, errOut)
+	}
+	if code, out, errOut := runHook(t, "claude-code", `{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}`); code != 2 || !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(errOut, "blocked") {
+		t.Fatalf("deny response = code %d stdout %q stderr %q", code, out, errOut)
 	}
 }
 
@@ -203,8 +220,8 @@ func TestAdaptersPreserveValidEmptyWrites(t *testing.T) {
 			t.Errorf("%s empty write rejected: %v", tc.agent, err)
 			continue
 		}
-		if ev.Content != "" || ev.Path == "" {
-			t.Errorf("%s normalized path=%q content=%q", tc.agent, ev.Path, ev.Content)
+		if ev.Event.Content != "" || ev.Event.Path == "" {
+			t.Errorf("%s normalized path=%q content=%q", tc.agent, ev.Event.Path, ev.Event.Content)
 		}
 	}
 }
@@ -233,8 +250,50 @@ func TestCopilotMCPClassificationPrecedesHeuristics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s parse: %v", tool, err)
 		}
-		if ev.Action != policy.ActionMCP || ev.Tool != tool {
-			t.Errorf("%s normalized as action=%q tool=%q", tool, ev.Action, ev.Tool)
+		if ev.Event.Action != policy.ActionMCP || ev.Event.Tool != tool {
+			t.Errorf("%s normalized as action=%q tool=%q", tool, ev.Event.Action, ev.Event.Tool)
 		}
+	}
+}
+
+func TestClaudeRequestMetadataCannotClaimEnabledContainment(t *testing.T) {
+	payloads := []string{
+		`{"tool_name":"Bash","tool_input":{"command":"ls"}}`,
+		`{"tool_name":"Bash","tool_input":{"command":"ls"},"permission_mode":"bypassPermissions"}`,
+		`{"tool_name":"Bash","tool_input":{"command":"ls"},"containment":"enabled","sandbox":{"enabled":true}}`,
+	}
+	for _, payload := range payloads {
+		req, err := parseHook(t, "claude-code", payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.ToolName != "Bash" || req.Containment.Support != adapter.ContainmentSupported {
+			t.Fatalf("unexpected Claude metadata: %+v", req)
+		}
+		if req.Containment.State != adapter.ContainmentStateUnknown || req.Containment.Evidence != "hook-protocol-no-runtime-signal" {
+			t.Fatalf("payload changed containment observation: %+v", req.Containment)
+		}
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestAdaptersReportResponseWriteFailure(t *testing.T) {
+	for _, name := range []string{"claude-code", "codex", "cursor", "copilot"} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := adapter.Get(name)
+			code, err := a.Respond(failWriter{}, failWriter{}, policy.Decision{Outcome: policy.OutcomeDeny})
+			if code != 2 || err == nil {
+				t.Fatalf("Respond deny = (%d, %v), want (2, error)", code, err)
+			}
+		})
+	}
+
+	a, _ := adapter.Get("claude-code")
+	code, err := a.Respond(failWriter{}, io.Discard, policy.Decision{Outcome: policy.OutcomeAsk})
+	if code != 0 || err == nil {
+		t.Fatalf("Claude Ask response = (%d, %v), want (0, error) for guard to force exit 2", code, err)
 	}
 }

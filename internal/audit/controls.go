@@ -1,7 +1,7 @@
 // Package audit scores a repository's AI-agent configuration against the
 // Foundation control catalog and renders a posture scorecard. It is the Go port
 // of the original zt-audit Python tool, generalized to recognize zta wiring
-// (`zta guard` / `zta run`) alongside the legacy .claude/ bash hooks.
+// (`zta guard`) alongside the legacy .claude/ bash hooks.
 package audit
 
 // Scope classifies how a control is assessed.

@@ -525,14 +525,17 @@ func TestInit_PartialRepairPreservesProjectPolicy(t *testing.T) {
 	}
 }
 
-func TestInit_SandboxOnlyAgentGuidance(t *testing.T) {
+func TestInit_UnsupportedAgentGuidance(t *testing.T) {
 	dir := t.TempDir()
 	plan, err := BuildPlan(Options{Dir: dir, Agent: "windsurf"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(plan.Notes) == 0 {
-		t.Fatal("expected sandbox-tier guidance for a non-hookable agent")
+		t.Fatal("expected guidance for a non-hookable agent")
+	}
+	if note := strings.Join(plan.Notes, "\n"); strings.Contains(note, "zta run") || strings.Contains(note, "sandbox tier") || !strings.Contains(note, "no enforceable native hook integration") {
+		t.Fatalf("unsafe Windsurf guidance: %q", note)
 	}
 	for _, f := range []string{".claude/settings.json", ".cursor/hooks.json", ".codex/hooks.json"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {

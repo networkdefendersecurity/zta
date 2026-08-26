@@ -5,6 +5,7 @@ package claudecode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -28,7 +29,7 @@ type payload struct {
 	PermissionMode string         `json:"permission_mode"`
 }
 
-func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
+func (Adapter) Parse(r io.Reader) (*adapter.Request, error) {
 	var in payload
 	if err := adapter.DecodeJSON(r, &in); err != nil {
 		return nil, fmt.Errorf("decode hook payload: %w", err)
@@ -39,7 +40,23 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 		ev.Cwd = in.Cwd
 		ev.PermissionMode = in.PermissionMode
 	}
-	return ev, err
+	if err != nil {
+		return nil, err
+	}
+	return &adapter.Request{
+		Event:    ev,
+		ToolName: in.ToolName,
+		Containment: adapter.ContainmentObservation{
+			Support:  adapter.ContainmentSupported,
+			State:    adapter.ContainmentStateUnknown,
+			Evidence: "hook-protocol-no-runtime-signal",
+		},
+		Capabilities: adapter.Capabilities{
+			InteractiveAsk:              true,
+			GatedActions:                []policy.Action{policy.ActionExec, policy.ActionFileRead, policy.ActionFileWrite, policy.ActionNetwork, policy.ActionMCP},
+			DocumentedNativeContainment: true,
+		},
+	}, nil
 }
 
 // Respond emits the verdict.
@@ -47,25 +64,25 @@ func (Adapter) Parse(r io.Reader) (*policy.Event, error) {
 // Exit 2 is the only code Claude Code reads as a block. Every other non-zero
 // exit is treated like 0 and the tool proceeds, so an Ask must exit 0 exactly
 // and every error path in the guard must exit 2, never 1.
-func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) int {
+func (Adapter) Respond(stdout, stderr io.Writer, d policy.Decision) (int, error) {
 	switch d.Outcome {
 	case policy.OutcomeAllow:
 		// Silence with exit 0 defers to the normal permission flow.
-		return 0
+		return 0, nil
 	case policy.OutcomeAsk:
-		emit(stdout, "ask", fmt.Sprintf("zta: [%s/%s] %s", d.Control, d.Rule, d.Reason))
-		return 0
+		err := emit(stdout, "ask", fmt.Sprintf("zta: [%s/%s] %s", d.Control, d.Rule, d.Reason))
+		return 0, err
 	default:
 		// The JSON is the precise signal; exit 2 with the reason on stderr is
 		// the backstop, and stderr is what gets fed back to the model.
-		emit(stdout, "deny", fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason))
-		fmt.Fprintf(stderr, "zta: blocked by policy [%s/%s]: %s\n", d.Control, d.Rule, d.Reason)
-		return 2
+		outErr := emit(stdout, "deny", fmt.Sprintf("zta: blocked by policy [%s/%s]: %s", d.Control, d.Rule, d.Reason))
+		_, errErr := fmt.Fprintf(stderr, "zta: blocked by policy [%s/%s]: %s\n", d.Control, d.Rule, d.Reason)
+		return 2, errors.Join(outErr, errErr)
 	}
 }
 
 // emit writes the PreToolUse hook's structured verdict.
-func emit(stdout io.Writer, decision, reason string) {
+func emit(stdout io.Writer, decision, reason string) error {
 	out, err := json.Marshal(map[string]any{
 		"hookSpecificOutput": map[string]string{
 			"hookEventName":            "PreToolUse",
@@ -74,7 +91,8 @@ func emit(stdout io.Writer, decision, reason string) {
 		},
 	})
 	if err != nil {
-		return
+		return err
 	}
-	fmt.Fprintln(stdout, string(out))
+	_, err = fmt.Fprintln(stdout, string(out))
+	return err
 }

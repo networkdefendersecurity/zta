@@ -206,9 +206,9 @@ rule vetoed.
 
 ### Working directory tracking inside one command
 
-`Event.Cwd` gives the directory the agent started in, which is what the current
-rules need. Following `cd` across statements within a single command is not
-done. It is the highest complexity per unit of safety in this document.
+`Event.Cwd` gives the directory the agent started in. The engine does not
+simulate later directory state. It returns Ask for a relative path-sensitive
+operation after `cd`, `pushd`, or `popd`.
 
 - `cd <literal>` sets the directory for later statements in the same scope.
 - A `cd` inside a subshell `( )` does not change the parent scope. A `cd`
@@ -250,8 +250,8 @@ PowerShell. The rest predate this work.
 - **A PowerShell parser.** `mvdan.cc/sh` cannot parse PowerShell. Decide the
   behavior explicitly rather than letting POSIX-shaped rules pretend to cover it.
 - **Detecting payloads inside project files.** `npm run build` hides its payload
-  in `package.json`. Parsing raises the floor. It does not build a cage. Docker
-  mode is the control for that threat.
+  in `package.json`. Parsing raises the floor. Harness or deployment containment
+  must control that threat.
 
 ## Do not claim completeness
 

@@ -17,8 +17,8 @@ A prompt can tell an agent to be careful. The agent can ignore the prompt.
 `zta` checks at the tool-call boundary instead. The check runs at the moment
 the agent tries an action, and it can refuse.
 
-> `zta` is a seatbelt, not an armored car. It stops the common and costly
-> mistakes. For an agent you do not trust, add Docker mode. Read
+> `zta` enforces deterministic policy for tool requests that supported hooks
+> expose. The harness or deployment must provide process containment. Read
 > [Honest limits](#honest-limits) first.
 
 ---
@@ -152,10 +152,10 @@ WebFetch and MCP tools.
 ## How it works
 
 `zta init` adds a small hook to your agent config. For Claude Code, this is a
-`PreToolUse` hook in `.claude/settings.json`. The agent then asks `zta` before
-it runs a command or touches a file. `zta` checks the request against a security
-policy and returns allow or block. The policy is built into the binary, so the
-tool is safe with no setup.
+`PreToolUse` hook in `.claude/settings.json`. Claude sends matching tool requests
+to `zta` before execution. `zta` returns allow, ask, or deny. Claude remains
+responsible for execution and process containment. This release records Claude's
+containment support, but its effective runtime state is `unknown`.
 
 A recognized hook call must contain the fields that its operation requires.
 Malformed calls block instead of becoming empty allowed events. Unknown tools
@@ -163,10 +163,8 @@ remain outside the policy and pass through.
 
 ```mermaid
 flowchart TD
-    HOOK["Hook tier<br/>agent calls zta guard"] --> ADAPTER["internal/adapter<br/>parses hook payload"]
-    SANDBOX["Sandbox tier<br/>zta run, shim or docker"] --> SANDBOXPKG["internal/sandbox<br/>wraps each command"]
+    HOOK["Harness hook<br/>agent calls zta guard"] --> ADAPTER["internal/adapter<br/>parses hook payload"]
     ADAPTER --> EVENT["policy.Event<br/>action, command, path, url"]
-    SANDBOXPKG --> EVENT
     EVENT --> ENGINE["internal/engine<br/>evaluate, first match wins"]
     POLICY["internal/policy<br/>8 rule sets"] --> ENGINE
     ENGINE --> ALLOW["allow<br/>exit 0, command runs"]
@@ -175,45 +173,15 @@ flowchart TD
     BLOCK --> AUDIT
 ```
 
-You can wire `zta` in three ways:
+Use native harness hooks as the enforcement path:
 
-| Mode | Command | Use it when |
-|------|---------|-------------|
-| **Hook** *(recommended)* | `zta init` | Your agent supports hooks. Claude Code, Codex, Cursor, and Copilot all do. |
-| **Sandbox** | `zta run -- <agent>` | Your agent has no hooks. Works with any CLI agent. |
-| **Container** | `zta run --backend=docker --image=<img> -- <agent>` | You need real isolation. Requires Docker. |
+| Mode | Command | Coverage |
+|------|---------|----------|
+| **Harness hook** | `zta init` | Enforces policy for requests exposed by the installed hooks. |
+| **PATH interception** | `zta run -- <command>` | Compatibility mode on Unix. It intercepts selected command names only. It is bypassable and is not containment. |
 
-Container example: `zta run --backend=docker --image=node:20 -- claude`
-
-### Container mode blocks the network by default
-
-Container mode sets `--network none`. This isolates two different things, and
-they need different network settings. Choose the one that matches your case.
-
-1. **You run the agent CLI inside the container** (the example above runs
-   `claude` there). The agent CLI must reach its model backend, such as
-   `api.anthropic.com`, on every turn. With `--network none` the first API call
-   fails. Add `--network bridge` so the agent can reach its backend:
-
-   ```bash
-   zta run --backend=docker --image=node:20 --network bridge -- claude
-   ```
-
-   `--network bridge` opens general outbound network. A hostile or
-   prompt-injected agent can then send data to any host. The repository is
-   mounted at `/workspace`, so this includes the code you gave the agent. Use
-   this mode when you accept that risk for the agent process.
-
-2. **You run only a shell command inside the container**, and the agent CLI runs
-   on the host. Keep the default `--network none`. The command cannot reach the
-   network at all. This is the strongest containment.
-
-The default stays `none` on purpose. A blocked network fails loud and safe. An
-open network fails silent and unsafe. See [Honest limits](#honest-limits).
-
-The container network is your infrastructure choice. `zta` sets a safe default
-and passes `--network` straight to Docker. It does not decide your egress
-policy for you.
+Harness file tools and MCP calls require their own hook matchers. A shell hook
+does not provide coverage for native file tools or MCP calls.
 
 ---
 
@@ -222,16 +190,16 @@ policy for you.
 After `zta init`, use your agent as normal. `zta` stays quiet. It speaks only to
 block an action, and it tells the agent why, so the agent can adjust.
 
-**Run any agent through the sandbox.** No hook setup is needed:
+**Use PATH interception for compatibility.** This is not a replacement for a
+native hook or an operating-system security boundary:
 
 ```bash
-zta run -- aider           # or codex, cursor-agent, or even: zta run -- bash
+zta run -- bash
 ```
 
 **See what was allowed and blocked.** `zta` writes one line for each decision to
-`.zta/logs/audit.jsonl` in your project. The log records the command and the
-path. It never records file content, because that content may be the secret a
-rule is blocking.
+`.zta/logs/audit.jsonl` in your project. The log sanitizes recognized credential
+values. It records a digest for correlation. It never records file content.
 
 ```bash
 zta log                # follow decisions live
@@ -392,25 +360,21 @@ the agent declares through a write tool. That is not every write it can make.
 
 ## Honest limits
 
-`zta` is a strong, predictable guardrail. It is not a sandbox. Be clear about
-what it does not do.
+`zta` enforces policy for requests that a supported hook exposes. It is not a
+sandbox. Be clear about what it does not do.
 
 - **It matches common command shapes, not every trick.** A determined model can
   reach for an interpreter, such as `perl -e unlink`, or an unusual variant.
-- **Sandbox (shim) mode is a guardrail, not a cage.** It runs as you. An agent
-  that is actively hostile, or that has been prompt-injected, can step around
-  it. Use `--backend=docker` for that threat. The operating system enforces it.
-- **Hook mode needs the agent to honor its hooks.** Claude Code, Codex, Cursor,
-  and Copilot all do today.
+- **PATH interception is bypassable.** Absolute paths, direct system calls,
+  restored `PATH` values, and tools without shims can avoid it.
+- **Hook enforcement covers only observed tool requests.** Claude Code, Codex,
+  Cursor, and Copilot expose different request sets.
+- **The harness owns process containment.** `zta` does not verify Claude's
+  effective containment state in this milestone. Audit records show `unknown`.
 - **Web-fetch gating covers SSRF shapes only.** It blocks metadata endpoints,
   internal addresses, and non-web schemes. It does not block exfiltration to an
-  arbitrary public host. No reliable signal exists for that, so Docker mode with
-  `--network none` handles it. This works for a shell command run in the
-  container. It cannot apply to an agent CLI running in the container, because
-  that process needs `--network bridge` to reach its own model backend. See
-  [Container mode blocks the network by default](#container-mode-blocks-the-network-by-default).
-  `zta` also sees only the tool calls the agent declares. A raw socket opened
-  inside a `Bash` command is the shell guard's job.
+  arbitrary public host. No reliable deterministic signal exists for that.
+  Configure network containment in the harness or deployment environment.
 - **`restrict_writes_to_root` covers declared writes and shell redirects.** A
   redirect such as `echo x > ~/.bashrc` now reaches the same checks a `Write`
   does. Codex `apply_patch` still carries no destination path, so nothing
@@ -425,6 +389,8 @@ what it does not do.
   `python`, `ssh`, `awk` and `docker` run code `zta` never sees, so a text rule
   that fires on one of those stays fired. That is deliberate: clearing it would
   mean trusting an argument list that says nothing about the real payload.
+- **Shell directory state is not simulated.** A relative path after `cd`,
+  `pushd`, or `popd` becomes an Ask in structural enforce mode.
 - **Windows PowerShell gets no structural analysis.** The parser reads POSIX
   shell. On Windows, where an agent may hand `zta` PowerShell, only the text
   rules apply. `redteam/cases.json` tracks three `GAP` cases for it.
@@ -433,8 +399,8 @@ what it does not do.
   `bypassPermissions`, in CI, or with `--ask deny`, there is nobody to prompt
   and it is refused instead. Codex has no prompt in its hook protocol at all.
 
-In short: `zta` stops the expensive accidents and most bad behavior. For an
-agent you do not trust, add Docker mode and good repo hygiene.
+In short: `zta` applies deterministic policy at supported hook boundaries.
+Configure harness-native or deployment containment separately.
 
 ---
 
@@ -443,8 +409,8 @@ agent you do not trust, add Docker mode and good repo hygiene.
 - **To build:** Go 1.26 or later.
 - **To run:** a static binary. It needs no runtime, no cgo, and no shared
   libraries.
-- **Platforms:** hook mode runs on Linux, macOS, and Windows. Sandbox mode is
-  Unix-only.
+- **Platforms:** hook mode runs on Linux, macOS, and Windows. `zta run` PATH
+  interception is Unix-only.
 - **Dependencies:** the binary links one third-party module, `mvdan.cc/sh/v3`,
   which parses shell commands. `go.mod` and `go.sum` pin it by version and hash.
   Run `go list -deps ./cmd/zta` to see the full list.
@@ -457,17 +423,17 @@ shells. The difference is in what the rules catch.
 
 | | bash / zsh (Linux, macOS, WSL) | PowerShell (native Windows) |
 |---|---|---|
-| `zta init` and `zta guard` (hook tier) | ✅ | ✅ |
-| `zta run` (sandbox and Docker tier) | ✅ | ❌ Unix-only |
+| `zta init` and `zta guard` (hook path) | ✅ | ✅ |
+| `zta run` (PATH interception) | ✅ | ❌ Unix-only |
 | Secret scanning and `force-push` rules | ✅ | ✅ shell-agnostic |
 | Destructive and remote-code rules | ✅ | ⚠️ tuned for POSIX syntax |
 
 The destructive rules assume bash syntax. PowerShell forms such as
 `Remove-Item -Recurse -Force` and `iwr … | iex` do not match yet.
 
-**On Windows, run your agent under WSL or Git Bash.** That gives you full
-coverage. A native PowerShell session still gets hook enforcement, secret
-scanning, and the git and tamper guards. It is the weaker setup.
+On Windows, WSL or Git Bash enables POSIX structural analysis. Native PowerShell
+still gets hook enforcement and shell-agnostic rules. Process containment is a
+separate harness or deployment control.
 
 ---
 

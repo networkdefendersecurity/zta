@@ -48,10 +48,9 @@ type fileSnapshot struct {
 	mode   os.FileMode
 }
 
-// sandboxOnly agents have no enforceable pre-tool-call hook; they are guided to
-// the sandbox tier instead. (Cursor, Codex, and Copilot gained blocking hooks in
-// 2025–2026 and are wired directly; Windsurf has no documented blocking hook.)
-var sandboxOnly = map[string]string{
+// unsupportedAgents have no enforceable native hook integration in this
+// milestone. PATH interception is not presented as equivalent coverage.
+var unsupportedAgents = map[string]string{
 	"windsurf": "Windsurf",
 }
 
@@ -103,14 +102,10 @@ func BuildPlan(opts Options) (*Plan, error) {
 		}
 		p.Notes = append(p.Notes, verifyNote("Copilot"))
 	default:
-		if label, ok := sandboxOnly[opts.Agent]; ok {
-			policyArg := ""
-			if projectPolicyToken != "" {
-				policyArg = " --project-policy-root " + projectPolicyToken
-			}
+		if label, ok := unsupportedAgents[opts.Agent]; ok {
 			p.Notes = append(p.Notes, fmt.Sprintf(
-				"%s has no enforceable pre-tool-call hook. Run it under the sandbox tier:\n    zta run%s -- %s",
-				label, policyArg, opts.Agent))
+				"%s has no enforceable native hook integration in this milestone. zta init cannot install enforcement for it.",
+				label))
 		} else {
 			return nil, fmt.Errorf("unknown agent %q (known: claude-code, codex, cursor, copilot, windsurf)", opts.Agent)
 		}

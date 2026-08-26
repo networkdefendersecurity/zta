@@ -11,6 +11,11 @@ commit. Every "Confirmed" finding below was reproduced; the exact commands are
 included so you can re-run them.
 **Deliverable:** this report only — **no source or policy files were modified.**
 
+> **Current-state note (2026-08-25).** This report describes commit `05ebf30`.
+> The zta-managed container backend was later removed. Process and network
+> containment now belong to the harness or deployment. Findings F3 and F4 no
+> longer apply to the current code.
+
 ---
 
 ## 1. Executive summary
@@ -32,9 +37,8 @@ themes:
 - **The command rules are trivially evaded by ordinary shapes** (`/bin/rm`, `\rm`,
   `rm --recursive --force`, `… | dash`) — F5, F6. These are not exotic; they are
   common ways to write the very commands the rules name.
-- **The shim sandbox tier is not a security boundary** against an adversarial or
-  prompt-injected agent — a one-line `PATH` restore or an absolute path defeats it
-  (F7). The Docker tier is the only real boundary.
+- **PATH interception is not a security boundary** against an adversarial or
+  prompt-injected agent. A restored `PATH` or absolute path defeats it (F7).
 
 Many of these are *partially* disclosed in the README's "Honest limits" section.
 Where so, the finding is marked **Known/Accepted** — it is still listed so the
@@ -49,12 +53,12 @@ called out (e.g. the regex anchor in F5 is more fixable than the README's blanke
 | Critical | 0 | — |
 | High | 0 | — |
 | Medium | 4 | F1, F5, F6, F7 |
-| Low | 5 | F2, F3, F8, F9, F10 |
-| Info | 2 | F4, F11 |
+| Low | 4 | F2, F8, F9, F10 |
+| Info | 1 | F11 |
 
 > **Severity calibration.** `zta` positions itself as a *low-blast-radius,
-> defense-in-depth* layer, not a sandbox replacement, and ships a hardened Docker
-> tier as the real boundary. Nothing here is Critical/High in that framing: no
+> defense-in-depth* layer, not a sandbox replacement. Nothing here is
+> Critical/High in that framing: no
 > finding exposes a secret or grants RCE *that the tool claims to prevent at high
 > assurance*. The Medium items are core advertised controls defeated by simple,
 > common inputs; that is the right ceiling for a guardrail with an honest threat
@@ -71,11 +75,9 @@ called out (e.g. the regex anchor in F5 is more fixable than the README's blanke
 | F6 | `pipe-to-shell` covers only sh/bash/zsh; misses dash/ash/ksh/interpreters | Medium | bypass | CWE-184 | `internal/policy/defaults.go:20` | Confirmed |
 | F7 | Shim tier defeated by absolute path or restoring `ZTA_REAL_PATH` | Medium | bypass | CWE-807, CWE-807 | `internal/sandbox/run.go:60`, `eval.go` | Confirmed |
 | F2 | Policy-file override silently replaces whole rule sets | Low | impl-vuln | CWE-1188 | `internal/policy/policy.go:98-104` | Confirmed |
-| F3 | Docker `-v` mount specs built by string concat (option injection) | Low | impl-vuln | CWE-88 | `internal/sandbox/docker.go:89,95,98` | Theoretical |
 | F8 | IR-01 policy-tamper (exec tier) bypassed by interpreters | Low | bypass | CWE-184 | `internal/policy/defaults.go:38` | Confirmed |
 | F9 | Credential/secret-file rules are path-string only (symlink/interpreter/copy) | Low | bypass | CWE-59, CWE-184 | `internal/engine/engine.go:56`, `defaults.go:32,46` | Confirmed (Known) |
 | F10 | Secret-content scan: unquoted, split, and encoded secrets pass | Low | bypass | CWE-184 | `internal/policy/defaults.go:71` | Confirmed (Known) |
-| F4 | Container secret-masking bounded to 200 files, basename-only | Info | bypass | CWE-184 | `internal/sandbox/docker.go:113-153` | By design |
 | F11 | Env-trust: child can set `ZTA_LOG=off` / `ZTA_POLICY` in shim tier | Info | bypass | CWE-807 | `internal/auditlog/auditlog.go:71`, `run.go` | Confirmed |
 
 ---
@@ -242,9 +244,9 @@ shimmed shell. The README *does* say the shim "intercepts commands, not raw
 syscalls," but it does not say that an agent can disable name interception in one
 line — and the explicit `ZTA_REAL_PATH` export hands it the means.
 
-**Recommended fix.** Two parts: (a) **Docs** — state plainly that the shim tier is
-a guardrail against accidental/naive commands and that the **Docker tier is the
-boundary** for untrusted agents. (b) **Hardening** — stop exporting the real `PATH`
+**Recommended fix.** Two parts: (a) **Docs** — state plainly that PATH
+interception is bypassable and that external containment is required for
+untrusted agents. (b) **Hardening** — stop exporting the real `PATH`
 to the child; have `zta __shim` recover the real binary from a private channel the
 child cannot read (e.g. a fd or a value baked into each generated shim script),
 raising the bar so PATH restoration alone doesn't work. (Absolute-path invocation
@@ -275,25 +277,6 @@ built-ins) or, at minimum, emit a stderr warning when a provided policy yields
 
 ---
 
-### F3 — Docker `-v` mount specs built by string concatenation (Low, impl-vuln)
-
-**Location:** `internal/sandbox/docker.go:89,95,98`
-(`opts.Root+":/workspace"`, `opts.PolicyFile+":/zta-policy.json:ro"`,
-`emptyFile+":/workspace/"+m+":ro"`).
-
-**Description.** Mount arguments are assembled by concatenating paths around `:`
-separators. Docker parses `-v` as colon-delimited `src:dst:opts`. A project root,
-policy path, or extra-mount value containing a `:` (or crafted suffix) could inject
-an extra mount field (e.g. flip `:ro` to `:rw`, or add `:z`). Exploitability is low:
-these paths come from `--root`/cwd and `--policy`, not directly from the agent, and
-`absPath` normalizes them — but the values are not validated for `:`.
-
-**Recommended fix.** Reject or escape `:` in `Root`/`PolicyFile`/extra mounts, or
-use Docker's `--mount type=bind,src=…,dst=…` syntax which takes explicit key=value
-fields and is not colon-positional.
-
----
-
 ### F8 — IR-01 policy-tamper (exec tier) bypassed by interpreters (Low, bypass)
 
 **Location:** `internal/policy/defaults.go:38`
@@ -317,9 +300,8 @@ string can tamper with the policy directory via `python`/`perl`/`node`. Same roo
 cause as F6/F9 (interpreters are opaque to string rules).
 
 **Recommended fix.** This cannot be fully solved at the string layer; the durable
-fix is OS-level (the Docker tier already mounts policy read-only — recommend the
-same `:ro` bind for `.claude/`/`.zta/` even in the shim tier where feasible, or
-rely on filesystem permissions). At the rule layer, optionally add common
+fix is outside the string layer. Use harness or deployment containment and
+filesystem permissions. At the rule layer, optionally add common
 interpreter+`open(...,'w')` shapes, but treat that as best-effort.
 
 ---
@@ -387,19 +369,6 @@ stateless content scanning — note it as out of scope.
 
 ---
 
-### F4 — Container secret-masking is bounded and basename-only (Info, by design)
-
-**Location:** `internal/sandbox/docker.go:113-153` (`secretFilesIn`, `looksSecret`).
-
-`secretFilesIn` walks the repo, masks at most **200** files, skips
-`.git`/`node_modules`/`vendor`, and matches **by basename only**. A repo with >200
-secret-named files, or a secret in a skipped directory or under a non-matching name,
-is not masked. This is a reasonable bound (keeps the docker command line sane) and
-the Docker tier's value is isolation, not masking — noted for awareness, not a
-defect. Consider logging when the 200 cap is hit so silent under-masking is visible.
-
----
-
 ### F11 — Env-trust: child can disable logging / swap policy in the shim tier (Info)
 
 **Location:** `internal/auditlog/auditlog.go:71` (`ZTA_LOG`), `internal/sandbox/run.go`.
@@ -408,8 +377,8 @@ In the shim tier the child inherits and can mutate the environment, so it can se
 `ZTA_LOG=off` to suppress the audit trail or point `ZTA_POLICY` at a permissive
 file before invoking shimmed tools. This is the same trust boundary as F7 (the
 constrained process controls its own environment) and is mitigated by the same
-fix (don't rely on child-readable env for enforcement state; the Docker tier passes
-these via the container config, not the agent's shell). Hook-tier logging is
+fix (do not rely on child-readable environment values for enforcement state).
+Hook-tier logging is
 unaffected because the hook process's env is set by the host agent, not the model.
 
 ---
@@ -443,10 +412,6 @@ adversarial testing matter as much as the gaps:
   > version and hash. Verify with `go list -deps ./cmd/zta`. The release build
   > flags are unchanged. See design principle 2 in `docs/ARCHITECTURE.md` for
   > why the project accepted the trade.
-- **Docker tier is genuinely hardened:** `--network none` default,
-  `--security-opt no-new-privileges`, `--cap-drop ALL`, runs as the host non-root
-  user, policy mounted read-only. This is the correct place to put the real
-  boundary, and it is configured well.
 
 ---
 
@@ -455,13 +420,13 @@ adversarial testing matter as much as the gaps:
 - **Interpreters are the recurring blind spot** (F6, F8, F9): `python`/`perl`/
   `node`/`ruby` are not shimmed and are opaque to every string-based rule. This is
   the single highest-leverage area — either shim the common interpreters by default
-  in `defaultTargets` (raises the bar, still bypassable) or, better, lean on the
-  Docker tier and say so loudly.
+  in `defaultTargets` (raises the bar, still bypassable) or require external
+  process containment.
 - **String matching vs. reality** (F5, F7, F9): the engine judges the *text* of a
   command/path, while the OS acts on *resolved* binaries and *resolved* paths. Every
   Medium/Low bypass lives in that gap. The two durable mitigations are (a) resolve
   before matching where the guard has FS access (symlinks, path prefixes), and
-  (b) treat the Docker tier as the boundary for adversarial agents.
+  (b) require harness or deployment containment for adversarial agents.
 - **Posture auditor honesty** (`internal/audit/audit.go:75-78`): a repo scores PASS
   for AC-01/IA-02/OA-01 if it has *either* the legacy bash hooks *or* `zta`
   wiring. During the in-flight migration this can mask a half-migrated repo. Low

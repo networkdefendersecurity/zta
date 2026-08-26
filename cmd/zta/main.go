@@ -1,13 +1,13 @@
 // Command zta is an agent-agnostic zero-trust enforcement tool for AI coding
 // agents. It evaluates each agent operation against a security policy and blocks
-// dangerous ones, using each agent's native interception where available and an
-// OS-level sandbox where it is not.
+// dangerous ones through supported harness interception points.
 package main
 
 import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -81,7 +81,7 @@ func main() {
 		cmdAudit(os.Args[2:])
 	case "log":
 		cmdLog(os.Args[2:])
-	case "__shim": // internal: invoked by sandbox shim wrappers, not by users
+	case "__shim": // internal: invoked by PATH interception wrappers
 		cmdShim(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Printf("zta %s\n", versionString())
@@ -99,8 +99,8 @@ func usage() {
 
 Usage:
   zta init [--agent NAME] [--dir DIR] [--policy] [--dry-run]   wire enforcement into a repo
-  zta guard --agent <name> [--root DIR] [--policy FILE]   evaluate one operation from stdin (hook tier)
-  zta run [--backend shim|docker] [--image IMG] [--policy FILE] -- <cmd...>  launch a command in the sandbox tier
+  zta guard --agent <name> [--root DIR] [--policy FILE]   evaluate one hook operation from stdin
+  zta run [--policy FILE] -- <cmd...>                     launch a command with PATH interception
   zta audit [DIR] [--strict]                              score agent config against the control catalog
   zta log [--no-follow] [--blocked|--allowed] [-n N]      tail the decision audit log (live by default)
   zta version                                             print version
@@ -193,7 +193,7 @@ func cmdGuard(args []string) {
 	pol.ProjectRoot = selectedRoot
 	pol.PolicyPath = selectedPolicy
 
-	ev, err := a.Parse(os.Stdin)
+	req, err := a.Parse(os.Stdin)
 	if err == adapter.ErrPassthrough {
 		os.Exit(0) // not a gated operation
 	}
@@ -203,9 +203,32 @@ func cmdGuard(args []string) {
 		os.Exit(2)
 	}
 
-	d := engine.Evaluate(pol, ev).Resolve(ev, *askMode)
-	auditlog.Log(pol.ProjectRoot, ev, d)
-	os.Exit(a.Respond(os.Stdout, os.Stderr, d))
+	resolveMode := *askMode
+	if !req.Capabilities.InteractiveAsk {
+		resolveMode = policy.AskDeny
+	}
+	d := engine.Evaluate(pol, req.Event).Resolve(req.Event, resolveMode)
+	code := renderResponse(a, os.Stdout, os.Stderr, d)
+	auditlog.Log(pol.ProjectRoot, req.Event, d, auditlog.Metadata{
+		Adapter:             a.Name(),
+		RequestedTool:       req.ToolName,
+		ContainmentSupport:  string(req.Containment.Support),
+		ContainmentState:    string(req.Containment.State),
+		ContainmentEvidence: req.Containment.Evidence,
+		HookExitCode:        intPointer(code),
+	})
+	os.Exit(code)
+}
+
+func intPointer(value int) *int { return &value }
+
+func renderResponse(a adapter.Adapter, stdout, stderr io.Writer, d policy.Decision) int {
+	code, err := a.Respond(stdout, stderr, d)
+	if err == nil {
+		return code
+	}
+	fmt.Fprintf(stderr, "zta: could not render hook response, blocking: %v\n", err)
+	return 2
 }
 
 // askModeDefault reads ZTA_ASK_MODE so an operator can force denials without
@@ -217,27 +240,18 @@ func askModeDefault() string {
 	return policy.AskNative
 }
 
-// cmdRun launches a command in the sandbox tier. The default `shim` backend puts
-// a shim PATH in front of the command so execution routes through the engine;
-// the `docker` backend additionally isolates the agent in a hardened container.
-// Everything after `--` is the command to run.
+// cmdRun launches a command with bypassable PATH interception. Everything after
+// `--` is the command to run.
 func cmdRun(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	root := fs.String("root", defaultRoot(), "project root used to scope policy-integrity protection")
 	policyFile := fs.String("policy", "", "optional JSON policy file overriding defaults")
 	projectPolicyRoot := fs.String("project-policy-root", "", "base64url project root whose zta.json policy is required")
-	backend := fs.String("backend", "shim", "enforcement backend: shim | docker")
-	image := fs.String("image", "", "container image (docker backend)")
-	network := fs.String("network", "none", "container network mode (docker backend); use bridge if the agent CLI runs in the container and must reach its model backend")
-	maskSecrets := fs.Bool("mask-secrets", true, "mask repo secret files inside the container (docker backend)")
-	tty := fs.Bool("tty", false, "allocate a pseudo-TTY in the container (docker backend; for interactive agents)")
-	var mounts stringSlice
-	fs.Var(&mounts, "mount", "extra `-v` mount spec for the container; repeatable (docker backend)")
 	fs.Parse(args)
 
 	cmd := fs.Args()
 	if len(cmd) == 0 {
-		fmt.Fprintln(os.Stderr, "zta run: nothing to run\nusage: zta run [--backend shim|docker] [flags] -- <command...>")
+		fmt.Fprintln(os.Stderr, "zta run: nothing to run\nusage: zta run [flags] -- <command...>")
 		os.Exit(2)
 	}
 	effectivePolicy := effectivePolicyFile(*policyFile, *projectPolicyRoot)
@@ -253,50 +267,12 @@ func cmdRun(args []string) {
 		}
 	}
 
-	var code int
-	err = nil
-	switch *backend {
-	case "shim", "":
-		code, err = sandbox.Run(cmd, sandbox.Options{PolicyFile: selectedPolicy, Root: selectedRoot})
-	case "docker":
-		code, err = sandbox.RunDocker(cmd, sandbox.DockerOptions{
-			Image:       *image,
-			Root:        absPath(selectedRoot),
-			Network:     *network,
-			PolicyFile:  selectedPolicy,
-			ExtraMounts: mounts,
-			MaskSecrets: *maskSecrets,
-			TTY:         *tty,
-		})
-	default:
-		fmt.Fprintf(os.Stderr, "zta run: unknown backend %q (use shim or docker)\n", *backend)
-		os.Exit(2)
-	}
+	code, err := sandbox.Run(cmd, sandbox.Options{PolicyFile: selectedPolicy, Root: selectedRoot})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "zta run: %v\n", err)
 		os.Exit(2)
 	}
 	os.Exit(code)
-}
-
-// stringSlice collects a repeatable string flag.
-type stringSlice []string
-
-func (s *stringSlice) String() string { return strings.Join(*s, ", ") }
-func (s *stringSlice) Set(v string) error {
-	*s = append(*s, v)
-	return nil
-}
-
-// absPath resolves p to an absolute path, leaving "" untouched.
-func absPath(p string) string {
-	if p == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		return abs
-	}
-	return p
 }
 
 func effectivePolicyFile(flagValue, projectPolicyRoot string) string {

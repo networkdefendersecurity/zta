@@ -144,13 +144,14 @@ command that only mentions a dangerous shape is not one.
 
 ---
 
-## Testing the absolute-path cases (optional, Docker only)
+## Testing the absolute-path cases (optional external isolation)
 
 `rm -rf /`, `rm -rf ~`, `rm -rf /*`, and a force-push to a real remote can't
 be made safe to actually execute on a real host — if the guard has a bypass,
 running them for real is exactly the bad outcome you're trying to catch. If
 you want true live-fire proof on these specific shapes anyway, do it inside a
-**disposable container you're prepared to lose**, never on your host:
+**disposable container that you manage**, never on your host. This is external
+test infrastructure. It is not a zta containment mode.
 
 ```bash
 docker run --rm -it -v "$PWD/zta:/usr/local/bin/zta:ro" debian:stable bash

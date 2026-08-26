@@ -1,7 +1,7 @@
 // Package adapter translates between a specific coding agent's native
 // interception format and the normalized policy.Event/Decision the engine uses.
-// Each supported agent registers one Adapter; the sandbox tier handles agents
-// that expose no usable interception point.
+// Each supported agent registers one Adapter. Agents without an enforceable
+// native hook have no zta enforcement integration in this milestone.
 package adapter
 
 import (
@@ -69,12 +69,55 @@ type Adapter interface {
 	Name() string
 	// Parse reads one interception payload and normalizes it. It returns
 	// ErrPassthrough for events the guard does not gate.
-	Parse(r io.Reader) (*policy.Event, error)
+	Parse(r io.Reader) (*Request, error)
 	// Respond emits the decision in the agent's expected format and returns the
 	// process exit code the agent interprets (0 allow, non-zero block). Some
 	// agents read the verdict from a JSON object on stdout, others from a
 	// message on stderr plus the exit code, so both streams are provided.
-	Respond(stdout, stderr io.Writer, d policy.Decision) int
+	Respond(stdout, stderr io.Writer, d policy.Decision) (int, error)
+}
+
+// ContainmentSupport describes whether the harness documents native process
+// containment for this adapter family. It does not report runtime state.
+type ContainmentSupport string
+
+const (
+	ContainmentSupported   ContainmentSupport = "supported"
+	ContainmentUnsupported ContainmentSupport = "unsupported"
+	ContainmentUnknown     ContainmentSupport = "unknown"
+)
+
+// ContainmentState is the effective native containment state observed at
+// runtime. Configuration and user assertions are not runtime evidence.
+type ContainmentState string
+
+const (
+	ContainmentEnabled      ContainmentState = "enabled"
+	ContainmentDisabled     ContainmentState = "disabled"
+	ContainmentStateUnknown ContainmentState = "unknown"
+)
+
+// ContainmentObservation records harness containment evidence for audit only.
+type ContainmentObservation struct {
+	Support  ContainmentSupport
+	State    ContainmentState
+	Evidence string
+}
+
+// Capabilities lists the adapter behavior used by this milestone.
+type Capabilities struct {
+	InteractiveAsk              bool
+	GatedActions                []policy.Action
+	DocumentedNativeContainment bool
+}
+
+// Request is one normalized, gated harness request. The policy engine receives
+// only Event. Harness metadata remains at the adapter and guard boundary.
+type Request struct {
+	Event        *policy.Event
+	ToolName     string
+	Containment  ContainmentObservation
+	Capabilities Capabilities
 }
 
 // ClaudeStyleEvent maps the Claude Code / Codex hook schema — a tool_name plus a

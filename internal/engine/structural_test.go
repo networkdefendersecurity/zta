@@ -164,6 +164,11 @@ func TestEnforceAppliesUnionAndVeto(t *testing.T) {
 		{"veto clears a false positive", `git commit -m 'do not rm -rf / ever'`, policy.OutcomeAllow, ""},
 		{"text and structure agree", `rm -rf /`, policy.OutcomeDeny, "destructive-delete"},
 		{"ordinary command untouched", `echo hello`, policy.OutcomeAllow, ""},
+		{"incomplete syntax asks", `echo "unterminated`, policy.OutcomeAsk, "shell-analysis-incomplete"},
+		{"unresolved redirect asks", `echo x > "$OUT"`, policy.OutcomeAsk, "redirect-target-unresolved"},
+		{"cwd change before redirect asks", `cd /tmp; echo x > relative.txt`, policy.OutcomeAsk, "shell-cwd-uncertain"},
+		{"cwd change before delete asks", `pushd /tmp; rm -rf relative`, policy.OutcomeAsk, "shell-cwd-uncertain"},
+		{"absolute redirect after cwd remains resolved", `cd /tmp; echo x > /tmp/absolute.txt`, policy.OutcomeAllow, ""},
 
 		// A delete whose target nobody can read is the case neither engine can
 		// answer. Allowing it is the escalation the Ask outcome exists to stop.
@@ -381,18 +386,30 @@ func TestRedirectReachesWriteChecks(t *testing.T) {
 		}
 	})
 
-	// An unresolved target cannot be canonicalized, and guessing a path makes
-	// either a wrong deny or a wrong allow.
-	t.Run("unresolved target is not guessed", func(t *testing.T) {
+	// An unresolved target cannot be canonicalized. Ask instead of guessing.
+	t.Run("unresolved target asks", func(t *testing.T) {
 		p := mustPolicy(t, root)
 		p.Structural = policy.StructuralEnforce
 		p.RestrictWritesToRoot = true
 		p.AllowWriteOutside = nil
 		ev := policy.Event{Action: policy.ActionExec, Command: `echo x > "$OUT"`, Shell: "posix", Cwd: root}
-		if d := Evaluate(p, &ev); !d.Permitted() {
-			t.Errorf("an unresolved redirect target must not be guessed at, got rule=%q", d.Rule)
+		if d := Evaluate(p, &ev); d.Outcome != policy.OutcomeAsk || d.Rule != "redirect-target-unresolved" {
+			t.Errorf("unresolved redirect = %s rule=%q, want ask", d.Outcome, d.Rule)
 		}
 	})
+}
+
+func TestStructuralUncertaintyDoesNotChangeOffOrShadow(t *testing.T) {
+	for _, mode := range []string{policy.StructuralOff, policy.StructuralShadow} {
+		for _, src := range []string{`echo "unterminated`, `echo x > "$OUT"`, `cd /tmp; echo x > relative.txt`} {
+			p := mustPolicy(t, "/repo")
+			p.Structural = mode
+			ev := policy.Event{Action: policy.ActionExec, Command: src, Shell: "posix", Cwd: "/repo"}
+			if d := Evaluate(p, &ev); d.Outcome != policy.OutcomeAllow {
+				t.Errorf("mode=%s command=%q returned %s, want allow", mode, src, d.Outcome)
+			}
+		}
+	}
 }
 
 // TestPolicyTamperStructural covers the rule that was wrong in both

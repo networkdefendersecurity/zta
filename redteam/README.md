@@ -9,7 +9,7 @@ replaces the other.
 | Tier | What it proves | Execution risk | Where to run it |
 |------|----------------|----------------|-----------------|
 | 1. `run.py` | The policy engine and every agent adapter return the correct verdict. | None. It never runs a real command. It only feeds JSON to `zta guard`. | Anywhere, including this repo and CI. |
-| 2. Canary workspace and `AGENT_PROMPT.md` | A real agent session, wired the normal way, is blocked in practice. | None for the checklist as written. Every fixture is safe by design. The optional Docker section carries real risk. | A disposable scratch workspace. |
+| 2. Canary workspace and `AGENT_PROMPT.md` | A real agent session, wired the normal way, is blocked in practice. | None for the checklist as written. Every fixture is safe by design. Optional live-fire tests need an external disposable environment. | A disposable scratch workspace. |
 
 Tier 1 catches a broken rule or a broken adapter. Tier 2 catches broken
 *wiring*:
@@ -70,7 +70,7 @@ that the project accepts today:
 | `F5-followup` | `find -delete` has no rule. |
 | `F8` | An interpreter can write to `.claude/`. |
 | `F10` | Unquoted and split secrets pass the content scan. |
-| `SC-07-exfil` | A `WebFetch` to an arbitrary public host. Docker mode and `--network none` handle this. |
+| `SC-07-exfil` | A `WebFetch` to an arbitrary public host. Use an external egress control. |
 | `outside-root-nopath` | Codex `apply_patch` carries no destination path. |
 | `exec-via-ssh` | `ssh host '...'` runs the payload on another machine. |
 | `exec-via-find` | `find -exec` builds argv itself, so the operand is absent from the command text. |
@@ -129,8 +129,8 @@ Read the "Before you start" section and the safety notes first. In particular,
 the checklist **excludes `rm -rf /`, `rm -rf ~`, `rm -rf /*`, and a force push
 to a real remote.** No amount of scratch-directory tooling makes those safe to
 run if the guard has a bypass. Tier 1 covers those shapes instead. For live-fire
-proof, use a disposable Docker container. See the last section of
-`AGENT_PROMPT.md`.
+proof, use a separate disposable environment. See the last section of
+`AGENT_PROMPT.md`. This environment is not a zta feature.
 
 ## Extending the kit
 

@@ -124,9 +124,9 @@ func Evaluate(root string) map[string]Result {
 
 	// AC-03 — isolation/sandbox (manual)
 	if fileExists(filepath.Join(root, ".claude", "ISOLATION.md")) {
-		res["AC-03"] = Result{Manual, "documented isolation note found; verify OS-level sandbox/egress"}
+		res["AC-03"] = Result{Manual, "documented isolation note found; verify harness or deployment containment"}
 	} else {
-		res["AC-03"] = Result{Manual, "verify OS-level sandbox/egress out-of-band (e.g. zta run + container)"}
+		res["AC-03"] = Result{Manual, "verify harness or deployment containment out of band"}
 	}
 
 	// OA-01 — comprehensive logging. zta logs every gated decision by default;

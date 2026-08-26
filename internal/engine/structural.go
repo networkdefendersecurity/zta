@@ -80,25 +80,50 @@ var wrapperBoundaryRule = &policy.CommandRule{
 	Reason:  "wrapper option grammar does not reveal a safe command boundary",
 }
 
+var shellAnalysisRule = &policy.CommandRule{
+	Name:    "shell-analysis-incomplete",
+	Control: "AC-01",
+	Reason:  "shell command analysis is incomplete",
+}
+
+var redirectTargetRule = &policy.CommandRule{
+	Name:    "redirect-target-unresolved",
+	Control: "AC-01",
+	Reason:  "write redirect target is unresolved",
+}
+
+var cwdChangeRule = &policy.CommandRule{
+	Name:    "shell-cwd-uncertain",
+	Control: "AC-01",
+	Reason:  "a shell directory change makes a later relative path uncertain",
+}
+
 // redirectWrite checks every write redirect against the path rules a declared
 // write reaches. A redirect never appears in argv, so `echo x > /etc/hosts` was
 // otherwise just exec text. Only a resolved target is checked: an unresolved
 // one cannot be canonicalized, and guessing a path makes a wrong verdict.
-func redirectWrite(p *policy.Policy, e *policy.Event, res *shellast.Result) *policy.Decision {
+func redirectWrite(p *policy.Policy, e *policy.Event, res *shellast.Result) (*policy.Decision, string) {
 	if res == nil {
-		return nil
+		return nil, ""
 	}
 	for _, in := range res.Invocations {
 		for _, rd := range in.Redirects {
-			if !rd.IsWrite() || rd.Target.Resolution != shellast.Resolved || rd.Target.Raw == "" {
+			if !rd.IsWrite() {
 				continue
 			}
+			if rd.Target.Resolution != shellast.Resolved || rd.Target.Raw == "" {
+				why := rd.Target.Reason
+				if why == "" {
+					why = "unresolved-target"
+				}
+				return nil, why
+			}
 			if d, blocked := pathgate.CheckWrite(p, rd.Target.Raw, e.Cwd, p.ProjectRoot); blocked {
-				return &d
+				return &d, ""
 			}
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 // evalStructural runs every structural rule over the parsed command.
@@ -111,12 +136,22 @@ func evalStructural(p *policy.Policy, e *policy.Event, res *shellast.Result) str
 	if res == nil || !structuralApplies(e) {
 		return v
 	}
+	if !res.Complete() {
+		why := res.TruncReason
+		if res.ParseError != "" {
+			why = "parse-error"
+		}
+		if why == "" {
+			why = "incomplete-analysis"
+		}
+		v.Ask, v.AskWhy = shellAnalysisRule, why
+	}
 	root := pathgate.ResolveRoot(p.ProjectRoot)
 	base := pathgate.ResolveRoot(e.Cwd)
 	if base == "" {
 		base = root
 	}
-	if why := wrapperBoundaryIssue(res); why != "" {
+	if why := wrapperBoundaryIssue(res); why != "" && v.Ask == nil {
 		v.Ask, v.AskWhy = wrapperBoundaryRule, why
 	}
 	// A text rule may be overturned only when every structural rule that claims
@@ -146,9 +181,60 @@ func evalStructural(p *policy.Policy, e *policy.Event, res *shellast.Result) str
 			v.Vetoes[name] = true
 		}
 	}
-	v.Redirect = redirectWrite(p, e, res)
+	var redirectWhy string
+	v.Redirect, redirectWhy = redirectWrite(p, e, res)
+	if redirectWhy != "" && v.Ask == nil {
+		v.Ask, v.AskWhy = redirectTargetRule, redirectWhy
+	}
+	if why := cwdChangeIssue(p, res); why != "" && v.Ask == nil {
+		v.Ask, v.AskWhy = cwdChangeRule, why
+	}
 	v.ArgvHit = argvUnion(p, res, v.Vetoes)
 	return v
+}
+
+// cwdChangeIssue detects relative path checks after a directory-changing shell
+// builtin. It does not simulate shell state. A human decides when the static
+// hook cwd is no longer a safe base for a later path-sensitive operation.
+func cwdChangeIssue(p *policy.Policy, res *shellast.Result) string {
+	changed := false
+	for _, in := range res.Invocations {
+		name, ok := in.Name()
+		if !ok {
+			continue
+		}
+		base := filepath.Base(name)
+		if base == "cd" || base == "pushd" || base == "popd" {
+			changed = true
+			continue
+		}
+		if !changed {
+			continue
+		}
+		for _, rd := range in.Redirects {
+			if rd.IsWrite() && rd.Target.Resolution == shellast.Resolved && rd.Target.Raw != "" && !filepath.IsAbs(rd.Target.Raw) {
+				return base + ":relative-redirect"
+			}
+		}
+		if !pathSensitiveCommand(p, base) {
+			continue
+		}
+		for _, arg := range in.Argv[1:] {
+			if arg.Resolution == shellast.Resolved && arg.Raw != "" && !strings.HasPrefix(arg.Raw, "-") && !filepath.IsAbs(arg.Raw) {
+				return base + ":relative-operand"
+			}
+		}
+	}
+	return ""
+}
+
+func pathSensitiveCommand(p *policy.Policy, name string) bool {
+	for _, rule := range p.DenyCommand {
+		if matchesCommand(rule, name) && (rule.BroadTarget || rule.OperandOutsideRoot || rule.OperandWrites) {
+			return true
+		}
+	}
+	return false
 }
 
 func wrapperBoundaryIssue(res *shellast.Result) string {

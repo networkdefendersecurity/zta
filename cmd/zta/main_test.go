@@ -2,12 +2,29 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/networkdefendersecurity/zta/internal/adapter"
 	"github.com/networkdefendersecurity/zta/internal/policy"
 )
+
+type responseFailureAdapter struct{}
+
+func (responseFailureAdapter) Name() string                              { return "failure" }
+func (responseFailureAdapter) Parse(io.Reader) (*adapter.Request, error) { return nil, nil }
+func (responseFailureAdapter) Respond(io.Writer, io.Writer, policy.Decision) (int, error) {
+	return 0, errors.New("response write failed")
+}
+
+func TestRenderResponseFailsClosed(t *testing.T) {
+	if code := renderResponse(responseFailureAdapter{}, io.Discard, io.Discard, policy.Decision{Outcome: policy.OutcomeAsk}); code != 2 {
+		t.Fatalf("renderResponse code = %d, want 2", code)
+	}
+}
 
 func TestResolvePolicySelection(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "repo with spaces")

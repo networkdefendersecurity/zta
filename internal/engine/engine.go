@@ -57,9 +57,8 @@ func Evaluate(p *policy.Policy, e *policy.Event) policy.Decision {
 // that produced the verdict; two independent parses can diverge, and the log
 // would then describe an analysis that never happened.
 //
-// A parse error never denies on its own. Parse records it on the Result, and
-// prove() gates on Result.Complete, so a disagreement between this parser and
-// the real shell leaves the text verdict standing rather than refusing.
+// In structural enforce mode, incomplete safety-relevant analysis asks a
+// reachable user and otherwise denies. Off and shadow keep the text verdict.
 func evalExec(p *policy.Policy, e *policy.Event) policy.Decision {
 	res, _ := shellast.Parse(e.Command)
 
@@ -111,7 +110,7 @@ func evalExec(p *policy.Policy, e *policy.Event) policy.Decision {
 				Outcome: policy.OutcomeAsk,
 				Rule:    sv.Ask.Name,
 				Control: sv.Ask.Control,
-				Reason:  sv.Ask.Reason + " (target unreadable: " + sv.AskWhy + ")",
+				Reason:  sv.Ask.Reason + " (analysis uncertainty: " + sv.AskWhy + ")",
 			}
 		}
 	}

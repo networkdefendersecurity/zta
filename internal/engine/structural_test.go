@@ -244,6 +244,8 @@ func TestAskDegradesToDeny(t *testing.T) {
 
 	t.Run("honored when a human is reachable", func(t *testing.T) {
 		t.Setenv("CI", "")
+		t.Setenv("CONTINUOUS_INTEGRATION", "")
+		t.Setenv("GITHUB_ACTIONS", "")
 		if d := ask.Resolve(&ev, policy.AskNative); d.Outcome != policy.OutcomeAsk {
 			t.Errorf("got %s, want ask", d.Outcome)
 		}

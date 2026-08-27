@@ -12,3 +12,6 @@ dist/
 
 # redteam kit scratch state
 redteam/__pycache__/
+
+# Kilo session planning artifacts
+.kilo/plans/

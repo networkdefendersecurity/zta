@@ -50,7 +50,10 @@ Every agent operation an adapter cares about collapses into one shape
 | `URL` | target URL, for `network` (e.g. `WebFetch`) |
 | `Tool` | tool name, for `mcp` (e.g. `mcp__github__create_issue`) |
 | `Agent` | originating agent id |
-| `Raw` | original tool input, for logging/debugging |
+| `Session` | agent session id, for audit attribution |
+| `Cwd` | agent working directory, for relative path resolution |
+| `Shell` | command language, when the adapter can identify it |
+| `PermissionMode` | agent permission mode, used to decide if a human can answer an `Ask` |
 
 A new operation class (the `network` and `mcp` actions were added this way)
 becomes a new `Action` plus the rules that evaluate it — added in one place,
@@ -91,7 +94,8 @@ This closes audit finding **F9**: a `Read` of `notes.txt` that is a symlink to
 `.env`, and a `Write` through a link whose name never mentions `.git/`, are both
 caught now. It is best-effort by construction — if nothing resolves, the cleaned
 path is used, which is never weaker than the raw one. Interpreter-driven I/O
-(`python -c "open('.env')"`) remains an OS-tier concern.
+(`python -c "open('.env')"`) remains outside hook-observed semantic coverage.
+The harness or deployment must contain the process.
 
 ### Project-root scoping
 
@@ -109,17 +113,17 @@ resolves the path before asking and never lets a relative path reach it.
 
 ### Protecting the active policy file
 
-`ProtectWrite`'s `.claude/`/`.zta/` patterns exist to stop an agent editing its
-own guardrails, but they only match those two directory names. A repo running
-on a custom `--policy`/`ZTA_POLICY` file — the common case, since `zta init
+`ProtectWrite` covers `.claude/`, `.codex/`, `.cursor/`, `.github/hooks/`, and
+`.zta/`. These patterns stop an agent from editing its own guardrails. A repo
+running on a custom `--policy`/`ZTA_POLICY` file — the common case, since `zta init
 --policy` scaffolds a bare `zta.json` at the project root — has a policy file
-that matches *neither* pattern, so `ProtectWrite` never sees it. Nothing else
+that matches none of these patterns, so `ProtectWrite` never sees it. Nothing else
 stopped a `Write` tool call from rewriting that file (e.g. appending itself to
 `AllowMCP`) and having the change take effect on the agent's very next tool
 call, since `zta guard` reloads the policy fresh on every invocation — nothing
 caches the file it was launched with.
 
-`Policy.PolicyPath` closes this: `cmd/zta` and the sandbox shim set it to the
+`Policy.PolicyPath` closes this: `cmd/zta` and the PATH shim set it to the
 resolved absolute path of whatever `--policy`/`ZTA_POLICY` pointed at, and
 `engine.policyFileTamper` blocks any `file_write` whose canonicalized
 destination equals it — control `IR-01`, same as `ProtectWrite`. Unlike
@@ -231,19 +235,41 @@ stdin, so the dangerous operand is absent from the command text. Unwrapping
 `echo / | xargs rm -rf` would produce a tidy `rm -rf` with no operand, which
 reads as harmless. These are poisoned instead.
 
+Wrapper option grammar is explicit. A known flag can consume zero or one
+arguments. `--` ends option parsing. An unknown option, missing value, or
+unsupported execution mode poisons the wrapper boundary. The engine returns
+`Ask` instead of guessing. This also prevents poisoned analysis from vetoing a
+text denial.
+
 Resource caps bound the work. Input size, recursion depth, and invocation count
 each fail closed by setting `Truncated`, which callers must read as "unknown".
 A parse error is returned as an error, never as an empty result: an attacker can
 append text that the real shell tolerates and the parser rejects.
 
-### Current status: observation only
+### How the two engines combine
 
-The normalizer changes no verdict yet. `auditlog` records its output in a
-`shell` field beside the decision the regex rules produced. That field reports
-each invocation, the reasons any word stayed unresolved, and any parse error.
-Those rates are what decide whether the structural view can drive decisions: a
-command it cannot resolve is one a structural engine would have to ask about,
-and a prompt nobody reads is not a control.
+Both the text rules and the structural rules run, and the structural ones can
+move the verdict in either direction.
+
+A structural rule reaches one of three findings. It **found** its condition, and
+that unions with the text verdict to deny. It **proved the condition absent**,
+which may overturn a text deny, but only for a rule it names in `vetoes` and
+only when every rule naming that text rule agrees. Or it **could not tell**, and
+the text verdict stands untouched.
+
+Proving absence is an affirmative claim, never a shrug. The analysis must be
+complete, no invocation may be an opaque executor such as `ssh`, `awk`, or
+`npm run`, and every word in a position the rule guards must have resolved. A
+commit message that merely mentions a delete clears all three, so the text rule
+that matched its prose is overturned. An `awk` program clears none of them, so
+it stays blocked: its payload runs code the parser never saw.
+
+When the guarded position itself is unreadable, neither engine can answer and
+the decision goes to a human as `Ask`.
+
+`auditlog` records both opinions in the `shell` field, so the two can be
+compared on real traffic. Run with `structural: "shadow"` to collect that
+comparison without moving any verdict.
 
 **Before you extend this package, read
 [`STRUCTURAL-ENGINE.md`](STRUCTURAL-ENGINE.md).** It records the remaining work
@@ -272,8 +298,8 @@ ergonomic while letting power users replace a category wholesale.
 ```go
 type Adapter interface {
     Name() string
-    Parse(r io.Reader) (*policy.Event, error)            // normalize one payload
-    Respond(stdout, stderr io.Writer, d policy.Decision) int // emit verdict, return exit code
+    Parse(r io.Reader) (*adapter.Request, error)
+    Respond(stdout, stderr io.Writer, d policy.Decision) (int, error)
 }
 ```
 
@@ -281,17 +307,36 @@ Adapters self-register in `init()`. `Parse` returns `adapter.ErrPassthrough` for
 operations the guard does not gate (e.g. a tool type with no policy implications),
 which the CLI treats as allow. `Respond` receives both streams because agents
 disagree on where the verdict goes — some read a message from stderr plus the
-exit code, others read a JSON object from stdout.
+exit code, others read a JSON object from stdout. `Request` also records the
+requested tool, adapter capabilities, and containment observations. The engine
+still receives only `policy.Event`.
+
+Each adapter accepts exactly one non-null JSON value. Unknown fields remain
+valid for schema compatibility. A recognized operation must provide its
+required typed fields. A parse error exits 2. Empty write content remains valid
+when the content field exists. Copilot checks the MCP prefix before its generic
+tool-name heuristics, so an MCP tool cannot become a write or exec event.
 
 Four hook adapters ship, each speaking its agent's exact protocol (verified
 against 2026 docs):
 
-| Adapter | Input schema | Deny signal |
-|---------|--------------|-------------|
-| `claude-code` | `tool_name` + `tool_input` | exit 2 + reason on stderr |
-| `codex` | same as Claude (plus `apply_patch`) | exit 2 + reason on stderr |
-| `cursor` | `command` / `tool_name` / `file_path` per event | `{"permission":"deny"}` on stdout (+ exit 2) |
-| `copilot` | camelCase `toolName` + `toolArgs` | `{"permissionDecision":"deny"}` on stdout (+ exit 2) |
+| Adapter | Input schema | Deny signal | Ask signal |
+|---------|--------------|-------------|------------|
+| `claude-code` | `tool_name` + `tool_input` | `hookSpecificOutput.permissionDecision: "deny"` + exit 2 + reason on stderr | `permissionDecision: "ask"` on exit 0 |
+| `codex` | same as Claude (plus `apply_patch`) | exit 2 + reason on stderr | none; denies instead |
+| `cursor` | `command` / `tool_name` / `file_path` per event | `{"permission":"deny"}` on stdout (+ exit 2) | `{"permission":"ask"}` on exit 0 |
+| `copilot` | camelCase `toolName` + `toolArgs` | `{"permissionDecision":"deny"}` on stdout (+ exit 2) | `{"permissionDecision":"ask"}` on exit 0 |
+
+An ask exits 0, because a prompt cannot also be a block, which gives up the
+exit-code backstop the deny path keeps. Exit 2 is the only code Claude Code
+reads as a block: every other non-zero exit is treated as 0 and the tool
+proceeds, so `zta guard` exits 2 on any internal error and never 1.
+
+Where the agent cannot prompt, an ask becomes a deny and never an allow. Codex
+has no third state at all. Beyond that, `bypassPermissions`, a CI environment,
+or `--ask deny` each force the same downgrade, recorded in the log as
+`degraded: "ask->deny"`. The reverse would let an agent get a denied command run
+by making its target unreadable.
 
 Claude Code and Codex share `adapter.ClaudeStyleEvent`. Copilot's `toolArgs` key
 names vary by version, so it tries common keys and falls back to scanning all
@@ -308,18 +353,18 @@ string values — a mis-guessed key must never let a dangerous command through.
 
 No engine or policy changes are required.
 
-## Enforcement tiers
+## Enforcement paths
 
-| Tier | How it intercepts | Assurance |
+| Path | How it intercepts | Assurance |
 |------|-------------------|-----------|
-| **Hook** | the agent invokes `zta guard` before each tool call | High where the agent has real, blocking hooks (Claude Code) |
-| **Sandbox / shim** | `zta run` launches the agent with a shim `PATH` that routes command execution through the engine | Catches commands the agent runs, regardless of cooperation |
-| **Sandbox / container** | `zta run --backend=docker` isolates the agent in a hardened container with the shim running inside | Kernel-enforced host/network isolation plus command policy |
+| **Harness hook** | the harness invokes `zta guard` before matching tool calls | Enforces policy for requests the hook exposes |
+| **PATH compatibility** | `zta run` places selected wrappers first on `PATH` | Bypassable interception only; not containment |
 
-All tiers funnel through the same engine. The sandbox tiers are the answer for
-agents (Cursor, Copilot) whose only native controls are advisory.
+The harness owns process spawning and containment. Claude documents native
+containment support, but its hook supplies no runtime state. The audit records
+the effective state as `unknown`.
 
-### Sandbox tier (`zta run`)
+### PATH compatibility (`zta run`)
 
 `zta run -- <command…>` (see `internal/sandbox`):
 
@@ -342,46 +387,24 @@ agents (Cursor, Copilot) whose only native controls are advisory.
 
 Fail-closed: a shim that cannot load the policy blocks the command.
 
-**Boundary.** The shim backend intercepts *command execution*, not the agent's
-own syscalls. File reads/writes the agent process performs directly (not via a
-shimmed command) are out of scope for it — that is what the container backend
-addresses.
-
-### Container backend (`zta run --backend=docker`)
-
-`internal/sandbox/docker.go` runs the agent inside a hardened Docker container.
-`dockerArgs` is a pure function (unit-tested without a daemon) that builds the
-`docker run` invocation; `RunDocker` resolves the host context and execs it:
-
-- **Only the project root is mounted** at `/workspace` — the host home,
-  `~/.ssh`, `~/.aws`, and the rest of the host filesystem are simply not present.
-  This is what closes the raw-syscall read gap.
-- **Runs as the host uid:gid** (`--user`), so the agent is non-root in the
-  container and the bind mount keeps correct ownership (which is why dropping
-  `CAP_DAC_OVERRIDE` is fine).
-- **Hardened**: `--network none` by default, `--cap-drop ALL`,
-  `--security-opt no-new-privileges`.
-- **Repo secrets are masked**: a bounded walk finds files that look like
-  credentials (`.env`, `*.key`, `*.pem`, …) and mounts an empty file over each,
-  so even a direct read returns nothing.
-- **The shim tier runs inside**: the static `zta` binary is mounted read-only and
-  set as the entrypoint (`zta run` wraps the agent), so command policy still
-  applies — important because `/workspace` is writable.
-
-Layered result: Docker provides kernel-enforced host/network isolation; the
-nested shim keeps command-level policy. The backend needs a daemon and a
-user-supplied image carrying the agent's toolchain.
+**Boundary.** PATH interception does not cover direct system calls, absolute
+binary paths, restored PATH values, or tools without wrappers. It is not
+operating-system containment.
 
 ## The `guard` command
 
 `zta guard` is the hook-tier entrypoint:
 
-1. Resolve the adapter (`--agent`), load policy (`--policy`, defaults if absent),
-   set `ProjectRoot` (`--root`).
+1. Resolve the adapter and policy selection. `--policy` selects an explicit
+   file. `--project-policy-root` decodes an absolute root and requires its
+   `zta.json`. Compiled defaults apply only when neither option is present.
+   A selected policy that is missing or invalid blocks.
 2. `adapter.Parse(stdin)`:
    - `ErrPassthrough` → exit 0 (not gated).
    - other error → exit 2 (**fail closed** — unparseable gated payload).
-3. `engine.Evaluate` → `adapter.Respond` → exit with its code.
+3. `engine.Evaluate` resolves Ask from reachability and adapter capability.
+4. `adapter.Respond` renders the response. A render error forces exit 2.
+5. The audit records the final exit code. Audit failure remains nonfatal.
 
 ## Setup (`zta init`)
 
@@ -393,11 +416,24 @@ computes the changes (so `--dry-run` can preview them) and `Apply` writes them:
   re-serialized, so existing keys (permissions, other hooks) are preserved rather
   than dropped. Idempotent: a run that finds an existing `zta guard` command
   skips it.
-- **CLAUDE.md** is scaffolded from a template when absent (satisfies GV-01).
+- **Claude Code** uses `.claude/settings.json`.
+- **Codex** uses `.codex/hooks.json`.
+- **Cursor** uses `.cursor/hooks.json`.
+- **Copilot** uses `.github/hooks/zta.json`.
+- **AGENTS.md** is scaffolded when neither it nor a legacy `CLAUDE.md` exists.
+  Existing policy files remain unchanged. The posture audit accepts either file
+  for GV-01.
 - **`--policy`** writes `zta.json` by marshaling `policy.Default()`, so users see
-  and can edit exactly what is enforced.
-- **Non-hookable agents** (Cursor, Codex, …) get sandbox-tier guidance
-  (`zta run -- <agent>`) instead of a hook that wouldn't fire.
+  and can edit exactly what is enforced. It also updates the generated hook
+  with a base64url token for the canonical absolute project root. The token is
+  safe in each supported shell field and does not depend on hook working
+  directory.
+- Existing exact ZTA-generated hooks upgrade during `zta init --policy`.
+  Customized ZTA commands require `--force`. Unrelated hooks remain unchanged.
+- A repository move makes the generated root stale. Re-run `zta init --policy`
+  after a move. Runtime policy loading fails closed until the token is current.
+- **Windsurf** has no enforceable native hook integration in this milestone.
+  `zta init` reports this limit and installs no enforcement.
 
 `init` deliberately does not fake full compliance — it wires enforcement and
 points the user to `zta audit` for the remaining gaps (logging, subagent scoping,
@@ -406,18 +442,19 @@ WebFetch gating) that need human decisions.
 ## Audit log
 
 `internal/auditlog` appends one JSON line per gated decision (controls OA-01/
-OA-02). Both the hook path (`zta guard`) and the sandbox path (`zta __shim`) call
-`auditlog.Log(root, event, decision)` after evaluating.
+OA-02). Both the hook path and PATH compatibility path write audit records.
 
 - **Best-effort:** a logging failure never blocks or changes enforcement.
-- **Content is never logged.** Records carry the command (truncated) or the
-  file path, the decision, the control/rule, agent, session id, and pid — but not
-  `Event.Content`, which may be the very secret a write rule is blocking.
+- **Content is never logged.** Records omit `Event.Content`. Commands, URLs, and
+  shell invocations sanitize recognized credentials. Redacted values include a
+  SHA-256 digest of the original full value.
 - **Destination:** `<root>/.zta/logs/audit.jsonl` by default — under the
   integrity-protected `.zta/` directory so the agent can't tamper with it.
   `ZTA_LOG` overrides the path or disables logging (`off`).
-- **Attribution:** adapters capture the agent's session id from the hook payload
-  into `Event.Session`; the sandbox tags records with a per-run `ZTA_SESSION`.
+- **Attribution:** records include the adapter, requested tool, session,
+  containment observation, Ask degradation, and final hook exit code.
+- **Permissions:** audit directories use `0700`. Audit files use `0600`.
+  The writer rejects links and non-regular destinations.
 
 Because a zta-wired repo logs by default, the auditor treats OA-01/OA-02 as
 satisfied when zta is wired.
@@ -442,14 +479,14 @@ scorecard, exiting non-zero on any repo-scope `FAIL` so CI can gate AI-generated
 changes. It is a dependency-free Go port of the original `zt-audit/` Python tool,
 verified to produce the same scorecard.
 
-`Evaluate(root)` inspects `.claude/settings.json`, the subagent definitions, and
-`CLAUDE.md`. Each repo-scope check recognizes enforcement wired either as
-`zta guard` / `zta run` **or** as the legacy bash hooks, so it works during and
-after migration. Controls requiring out-of-band verification are reported
+`Evaluate(root)` inspects all supported agent hook files. It also inspects the
+subagent definitions and `AGENTS.md` or `CLAUDE.md`. Repo checks recognize
+`zta guard` or legacy bash hooks. Controls requiring external verification are
+reported
 `MANUAL` (e.g. AC-03 isolation); those out of repo scope (behavioral monitoring,
-agent identity, org incident response) are `N/A`. Logging controls (OA-01/02)
-currently rely on the legacy logging hook — they will be satisfied by zta's own
-logging once that lands.
+agent identity, org incident response) are `N/A`. A repository wired to `zta`
+passes OA-01 and OA-02 because `zta` records each gated decision with agent and
+session attribution.
 
 ## Network & MCP gating
 
@@ -466,8 +503,8 @@ the URL's host position, so the same digits in a path don't false-positive), and
 non-web schemes (`file://`, `gopher://`, …) that would bypass the file-read
 guard. This deliberately does **not** try to block exfiltration to an arbitrary
 public host: there's no reliable deterministic signal for that, and claiming
-otherwise would violate the "honest limits" ethos. True network containment is
-the sandbox tier's `--network none`.
+otherwise would violate the product boundary. Configure network containment in
+the harness or deployment.
 
 ### MCP: the one default-closed action
 
@@ -509,13 +546,13 @@ only.
 
 ## Known gaps
 
-- **Exfiltration to arbitrary hosts** is out of scope for `network` gating (see
-  above) — use Docker mode's `--network none`.
+- **Exfiltration to arbitrary hosts** is outside deterministic network gating.
+  Configure an external egress control.
 - **`WebSearch`** (and other read-only, non-fetch tools) remain passthrough:
   there's no deterministic security rule for a search string.
-- Only the agent's *declared* tool calls are seen at the hook boundary; raw
-  sockets opened inside a `Bash` command are the shell guard's concern, and
-  full network containment belongs to the sandbox/Docker tier.
+- Only requests exposed by installed hooks are seen. Native file tools and MCP
+  calls require separate hook coverage. Raw sockets and process containment are
+  harness or deployment concerns.
 - **`RestrictWritesToRoot` requires populating `AllowWriteOutside` first.**
   Most toolchains write to `$HOME` routinely — package caches, git config,
   agent session state — and enabling the restriction with an empty allow-list

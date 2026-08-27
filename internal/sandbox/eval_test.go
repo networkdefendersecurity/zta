@@ -71,7 +71,7 @@ func TestEvalInvocation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.desc, func(t *testing.T) {
 			d := engine.Evaluate(p, invocationEvent(tc.name, tc.args))
-			if blocked := !d.Allow; blocked != tc.wantBlock {
+			if blocked := !d.Permitted(); blocked != tc.wantBlock {
 				t.Fatalf("evaluate(%q,%v) blocked=%v want %v (rule=%q)", tc.name, tc.args, blocked, tc.wantBlock, d.Rule)
 			}
 		})

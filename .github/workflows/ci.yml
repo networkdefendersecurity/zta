@@ -55,3 +55,47 @@ jobs:
             | zta guard --agent claude-code || code=$?
           test "$code" -eq 0 || { echo "safe op: expected allow (exit 0), got $code"; exit 1; }
           echo "guard smoke test passed: denied op blocked, safe op allowed"
+
+      - name: Red team suite (baseline diff)
+        env:
+          ZTA_LOG: off
+        run: |
+          # The smoke test above proves the wiring works. This runs the full
+          # rule and adapter matrix and compares it to the recorded baseline.
+          # It fails on any verdict change in either direction: a closed gap
+          # must be committed as a baseline edit next to the code that closed
+          # it, so an improvement can never land unreviewed.
+          python3 redteam/run.py --zta "$RUNNER_TEMP/zta" --json > "$RUNNER_TEMP/rt.json"
+          python3 redteam/baseline.py "$RUNNER_TEMP/rt.json" redteam/baseline.json
+
+  fuzz:
+    name: Fuzz the shell parser
+    runs-on: ubuntu-latest
+    # The shell parser reads attacker-controlled text on the decision path of
+    # every tool call. Fuzzing is nondeterministic, so a finding here should
+    # not block an unrelated pull request; it is reported and triaged instead.
+    # A reproducer it writes to testdata/ becomes a permanent seed.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Fuzz shellast
+        run: go test ./internal/shellast/ -run=XXX -fuzz=FuzzParse -fuzztime=60s
+
+      - name: Fuzz the two engines against each other
+        # Asserts the veto's preconditions rather than a fixed verdict: a text
+        # deny may only be overturned on a complete analysis, by a rule that
+        # names it, with no opaque executor present, on an affirmative proof.
+        run: go test ./internal/engine/ -run=XXX -fuzz=FuzzEvalExec -fuzztime=60s
+
+      - name: Upload any reproducer
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-reproducer
+          path: internal/shellast/testdata/fuzz/
+          if-no-files-found: ignore

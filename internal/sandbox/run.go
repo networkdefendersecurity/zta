@@ -59,7 +59,7 @@ func Run(argv []string, opts Options) (int, error) {
 		"PATH="+shimDir+string(os.PathListSeparator)+origPath,
 		"ZTA_REAL_PATH="+origPath, // PATH without the shim dir, so shims find real binaries
 		"ZTA_BIN="+bin,
-		"ZTA_SESSION=sandbox-"+strconv.Itoa(os.Getpid()),
+		"ZTA_SESSION=path-shim-"+strconv.Itoa(os.Getpid()),
 	)
 	if opts.PolicyFile != "" {
 		env = append(env, "ZTA_POLICY="+opts.PolicyFile)
@@ -94,13 +94,14 @@ func Run(argv []string, opts Options) (int, error) {
 // invocation and, if allowed, replaces itself with the real binary. It is
 // fail-closed: a policy it cannot load blocks the command.
 func Shim(name string, args []string) int {
-	pol, err := policy.Load(os.Getenv("ZTA_POLICY"), true)
+	policyFile := os.Getenv("ZTA_POLICY")
+	pol, err := policy.Load(policyFile, policyFile == "")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "zta: sandbox policy load failed, blocking: %v\n", err)
+		fmt.Fprintf(os.Stderr, "zta: PATH-interception policy load failed, blocking: %v\n", err)
 		return blockCode
 	}
 	pol.ProjectRoot = os.Getenv("ZTA_PROJECT_DIR")
-	if policyFile := os.Getenv("ZTA_POLICY"); policyFile != "" {
+	if policyFile != "" {
 		if abs, err := filepath.Abs(policyFile); err == nil {
 			pol.PolicyPath = abs
 		}
@@ -108,10 +109,12 @@ func Shim(name string, args []string) int {
 
 	ev := invocationEvent(name, args)
 	ev.Session = os.Getenv("ZTA_SESSION")
-	d := engine.Evaluate(pol, ev)
-	auditlog.Log(pol.ProjectRoot, ev, d)
-	if !d.Allow {
-		fmt.Fprintf(os.Stderr, "zta: blocked in sandbox [%s/%s]: %s\n", d.Control, d.Rule, d.Reason)
+	// The shim replaces a binary mid-exec. There is no prompt to raise and no
+	// one to answer it, so an ask is a refusal here.
+	d := engine.Evaluate(pol, ev).Resolve(ev, policy.AskDeny)
+	auditlog.Log(pol.ProjectRoot, ev, d, auditlog.Metadata{Adapter: "path-shim", RequestedTool: name})
+	if !d.Permitted() {
+		fmt.Fprintf(os.Stderr, "zta: blocked by PATH interception [%s/%s]: %s\n", d.Control, d.Rule, d.Reason)
 		return blockCode
 	}
 

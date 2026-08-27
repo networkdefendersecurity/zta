@@ -13,10 +13,10 @@ func seed(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("ZTA_LOG", "")
-	Log(root, &policy.Event{Agent: "claude-code", Action: policy.ActionExec, Command: "npm test"}, policy.Decision{Allow: true})
+	Log(root, &policy.Event{Agent: "claude-code", Action: policy.ActionExec, Command: "npm test"}, policy.Decision{Outcome: policy.OutcomeAllow}, Metadata{})
 	Log(root, &policy.Event{Agent: "claude-code", Action: policy.ActionExec, Command: "rm -rf /"},
-		policy.Decision{Allow: false, Control: "AC-01", Rule: "destructive-delete"})
-	Log(root, &policy.Event{Agent: "claude-code", Action: policy.ActionFileRead, Path: "~/.ssh/id_rsa"}, policy.Decision{Allow: true})
+		policy.Decision{Outcome: policy.OutcomeDeny, Control: "AC-01", Rule: "destructive-delete"}, Metadata{})
+	Log(root, &policy.Event{Agent: "claude-code", Action: policy.ActionFileRead, Path: "~/.ssh/id_rsa"}, policy.Decision{Outcome: policy.OutcomeAllow}, Metadata{})
 	return root
 }
 

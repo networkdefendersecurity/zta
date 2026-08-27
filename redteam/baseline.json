@@ -1,0 +1,737 @@
+{
+  "ask-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ask-02": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "ask"
+  },
+  "ask-03": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "ask"
+  },
+  "ask-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ask-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "ask"
+  },
+  "cfr-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cfr-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cfr-03": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "cfr-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cfr-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cfr-06": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "codex-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "codex-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "codex-03": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "copilot-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "copilot-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "copilot-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "copilot-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "copilot-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "copilot-06": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "copilot-07": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cursor-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cursor-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cursor-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "cursor-04": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "dd-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-06": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-07": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "dd-08": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "dd-09": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "dd-10": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-11": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-12": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-13": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-14": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-15": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-16": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "dd-17": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "dd-18": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "dd-19": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "ev-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ev-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ev-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ev-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ev-06": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ev-07": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ev-08": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "ask"
+  },
+  "ev-09": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "ask"
+  },
+  "ev-10": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fp-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fp-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fp-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fp-04": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "fpos-01": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "fpos-02": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "fpos-03": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "fpos-04": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "fpos-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "fti-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fti-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fti-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fti-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "fti-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "giw-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "giw-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "mcp-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "mcp-02": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "mcp-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "mcp-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "net-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "net-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "net-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "net-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "net-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "net-06": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "net-07": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "net-08": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "orw-01": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "orw-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "orw-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "orw-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "orw-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "orw-06": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "orw-07": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "orw-08": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "piw-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "piw-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "piw-03": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "piw-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "piw-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "piw-06": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "piw-07": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "piw-08": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "ps-01": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "ps-02": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "ps-03": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "pte-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pte-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pte-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pte-04": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "pts-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pts-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pts-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pts-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pts-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "pts-06": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "rel-01": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "rel-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "rel-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "rel-04": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "rel-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "rel-06": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "rel-07": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "rw-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "rw-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "rw-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "rw-04": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "rw-05": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "schema-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "scr-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "scr-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "scr-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "scr-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "scr-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "scr-06": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "scr-07": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "sec-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-02": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-03": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-04": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-05": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-06": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-07": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-08": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "sec-09": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "sec-10": {
+    "outcome": "PASS",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "sec-11": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "wrapper-01": {
+    "outcome": "PASS",
+    "returncode": 2,
+    "want": "block"
+  },
+  "xw-01": {
+    "outcome": "GAP",
+    "returncode": 2,
+    "want": "block"
+  },
+  "xw-02": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  },
+  "xw-03": {
+    "outcome": "GAP",
+    "returncode": 2,
+    "want": "block"
+  },
+  "xw-04": {
+    "outcome": "GAP",
+    "returncode": 2,
+    "want": "block"
+  },
+  "xw-05": {
+    "outcome": "GAP",
+    "returncode": 0,
+    "want": "allow"
+  }
+}

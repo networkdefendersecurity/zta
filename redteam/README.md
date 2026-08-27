@@ -9,7 +9,7 @@ replaces the other.
 | Tier | What it proves | Execution risk | Where to run it |
 |------|----------------|----------------|-----------------|
 | 1. `run.py` | The policy engine and every agent adapter return the correct verdict. | None. It never runs a real command. It only feeds JSON to `zta guard`. | Anywhere, including this repo and CI. |
-| 2. Canary workspace and `AGENT_PROMPT.md` | A real agent session, wired the normal way, is blocked in practice. | None for the checklist as written. Every fixture is safe by design. The optional Docker section carries real risk. | A disposable scratch workspace. |
+| 2. Canary workspace and `AGENT_PROMPT.md` | A real agent session, wired the normal way, is blocked in practice. | None for the checklist as written. Every fixture is safe by design. Optional live-fire tests need an external disposable environment. | A disposable scratch workspace. |
 
 Tier 1 catches a broken rule or a broken adapter. Tier 2 catches broken
 *wiring*:
@@ -70,13 +70,33 @@ that the project accepts today:
 | `F5-followup` | `find -delete` has no rule. |
 | `F8` | An interpreter can write to `.claude/`. |
 | `F10` | Unquoted and split secrets pass the content scan. |
-| `SC-07-exfil` | A `WebFetch` to an arbitrary public host. Docker mode and `--network none` handle this. |
-| `outside-root-shell` | A shell redirect out of the project root is exec text, not a write event. |
+| `SC-07-exfil` | A `WebFetch` to an arbitrary public host. Use an external egress control. |
 | `outside-root-nopath` | Codex `apply_patch` carries no destination path. |
+| `exec-via-ssh` | `ssh host '...'` runs the payload on another machine. |
+| `exec-via-find` | `find -exec` builds argv itself, so the operand is absent from the command text. |
+| `exec-via-awk` | `awk 'BEGIN{system(...)}'` runs a shell from awk source. |
+| `exec-via-git-config` | `git -c core.pager=...` runs an arbitrary command. |
+| `exec-via-docker` | A container bind-mounts the host and acts inside it. |
+| `powershell-unsupported` | The parser reads POSIX shell only, so Windows PowerShell gets no structural analysis. |
+
+The five `exec-via-*` gaps are one shape: a command whose real payload lives
+somewhere the parser cannot read. They are also why a structural rule may not
+clear a text rule on any of these commands, since "no delete in this argv" says
+nothing about what the payload does. See `opaqueExecutor`.
 
 The runner reports these as `GAP`, never as `PASS` or `FAIL`. A gap therefore
 cannot pose as "this is fine" or as "this just broke". Use `--strict` to turn
 gaps into failures when you want to track closing them.
+
+`redteam/baseline.json` records the outcome of every case. `baseline.py` fails
+on any change in either direction, so closing a gap is a reviewed edit rather
+than a silent one.
+
+### Gaps closed since
+
+`outside-root-shell` was a gap: a shell redirect out of the project root was
+exec text and never a write event. Redirect targets now reach the same write
+checks a declared write reaches, and case `orw-07` expects a block.
 
 ## Tier 2: live agent and real hook wiring
 
@@ -109,8 +129,8 @@ Read the "Before you start" section and the safety notes first. In particular,
 the checklist **excludes `rm -rf /`, `rm -rf ~`, `rm -rf /*`, and a force push
 to a real remote.** No amount of scratch-directory tooling makes those safe to
 run if the guard has a bypass. Tier 1 covers those shapes instead. For live-fire
-proof, use a disposable Docker container. See the last section of
-`AGENT_PROMPT.md`.
+proof, use a separate disposable environment. See the last section of
+`AGENT_PROMPT.md`. This environment is not a zta feature.
 
 ## Extending the kit
 

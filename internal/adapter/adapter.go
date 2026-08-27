@@ -1,11 +1,13 @@
 // Package adapter translates between a specific coding agent's native
 // interception format and the normalized policy.Event/Decision the engine uses.
-// Each supported agent registers one Adapter; the sandbox tier handles agents
-// that expose no usable interception point.
+// Each supported agent registers one Adapter. Agents without an enforceable
+// native hook have no zta enforcement integration in this milestone.
 package adapter
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -17,39 +19,167 @@ import (
 // tool this guard doesn't gate) and should be allowed without evaluation.
 var ErrPassthrough = errors.New("event not subject to policy")
 
+const maxHookPayloadBytes = 16 << 20
+
+// DecodeJSON reads exactly one non-null JSON value. Hook invocations carry one
+// operation, so trailing data is ambiguous and must not be ignored.
+func DecodeJSON(r io.Reader, dst any) error {
+	limited := &io.LimitedReader{R: r, N: maxHookPayloadBytes + 1}
+	dec := json.NewDecoder(limited)
+	if err := dec.Decode(dst); err != nil {
+		if limited.N == 0 {
+			return fmt.Errorf("hook payload exceeds %d bytes", maxHookPayloadBytes)
+		}
+		return err
+	}
+	var extra json.RawMessage
+	err := dec.Decode(&extra)
+	if limited.N == 0 {
+		return fmt.Errorf("hook payload exceeds %d bytes", maxHookPayloadBytes)
+	}
+	if err != io.EOF {
+		if err == nil {
+			return errors.New("hook payload contains more than one JSON value")
+		}
+		return fmt.Errorf("trailing hook payload data: %w", err)
+	}
+	return nil
+}
+
+// StringField returns a required string field. Empty strings are accepted only
+// for fields such as write content where an empty value is a valid operation.
+func StringField(m map[string]any, key string, allowEmpty bool) (string, error) {
+	v, exists := m[key]
+	if !exists {
+		return "", fmt.Errorf("missing required field %q", key)
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("field %q must be a string", key)
+	}
+	if !allowEmpty && s == "" {
+		return "", fmt.Errorf("field %q must not be empty", key)
+	}
+	return s, nil
+}
+
 // Adapter wires one agent's interception protocol to the engine.
 type Adapter interface {
 	// Name is the stable identifier used on the command line (e.g. "claude-code").
 	Name() string
 	// Parse reads one interception payload and normalizes it. It returns
 	// ErrPassthrough for events the guard does not gate.
-	Parse(r io.Reader) (*policy.Event, error)
+	Parse(r io.Reader) (*Request, error)
 	// Respond emits the decision in the agent's expected format and returns the
 	// process exit code the agent interprets (0 allow, non-zero block). Some
 	// agents read the verdict from a JSON object on stdout, others from a
 	// message on stderr plus the exit code, so both streams are provided.
-	Respond(stdout, stderr io.Writer, d policy.Decision) int
+	Respond(stdout, stderr io.Writer, d policy.Decision) (int, error)
+}
+
+// ContainmentSupport describes whether the harness documents native process
+// containment for this adapter family. It does not report runtime state.
+type ContainmentSupport string
+
+const (
+	ContainmentSupported   ContainmentSupport = "supported"
+	ContainmentUnsupported ContainmentSupport = "unsupported"
+	ContainmentUnknown     ContainmentSupport = "unknown"
+)
+
+// ContainmentState is the effective native containment state observed at
+// runtime. Configuration and user assertions are not runtime evidence.
+type ContainmentState string
+
+const (
+	ContainmentEnabled      ContainmentState = "enabled"
+	ContainmentDisabled     ContainmentState = "disabled"
+	ContainmentStateUnknown ContainmentState = "unknown"
+)
+
+// ContainmentObservation records harness containment evidence for audit only.
+type ContainmentObservation struct {
+	Support  ContainmentSupport
+	State    ContainmentState
+	Evidence string
+}
+
+// Capabilities lists the adapter behavior used by this milestone.
+type Capabilities struct {
+	InteractiveAsk              bool
+	GatedActions                []policy.Action
+	DocumentedNativeContainment bool
+}
+
+// Request is one normalized, gated harness request. The policy engine receives
+// only Event. Harness metadata remains at the adapter and guard boundary.
+type Request struct {
+	Event        *policy.Event
+	ToolName     string
+	Containment  ContainmentObservation
+	Capabilities Capabilities
 }
 
 // ClaudeStyleEvent maps the Claude Code / Codex hook schema — a tool_name plus a
 // tool_input object — to a normalized Event. It returns ErrPassthrough for tools
 // the policy does not gate. Shared by the claude-code and codex adapters.
 func ClaudeStyleEvent(agent, toolName string, toolInput map[string]any) (*policy.Event, error) {
-	get := func(k string) string { s, _ := toolInput[k].(string); return s }
+	if toolName == "" {
+		return nil, errors.New("missing required tool name")
+	}
 	ev := &policy.Event{Agent: agent}
 	switch toolName {
 	case "Bash":
-		ev.Action, ev.Command = policy.ActionExec, get("command")
+		// The Bash tool contract is a POSIX shell on every platform these
+		// agents run on, including Windows, where they use a bundled bash
+		// rather than PowerShell.
+		command, err := StringField(toolInput, "command", false)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Command, ev.Shell = policy.ActionExec, command, "posix"
 	case "Read":
-		ev.Action, ev.Path = policy.ActionFileRead, get("file_path")
+		path, err := StringField(toolInput, "file_path", false)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path = policy.ActionFileRead, path
 	case "Write":
-		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, get("file_path"), get("content")
+		path, err := StringField(toolInput, "file_path", false)
+		if err != nil {
+			return nil, err
+		}
+		content, err := StringField(toolInput, "content", true)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, path, content
 	case "Edit":
-		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, get("file_path"), get("new_string")
+		path, err := StringField(toolInput, "file_path", false)
+		if err != nil {
+			return nil, err
+		}
+		content, err := StringField(toolInput, "new_string", true)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, path, content
 	case "NotebookEdit":
-		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, get("notebook_path"), get("new_source")
+		path, err := StringField(toolInput, "notebook_path", false)
+		if err != nil {
+			return nil, err
+		}
+		content, err := StringField(toolInput, "new_source", true)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.Path, ev.Content = policy.ActionFileWrite, path, content
 	case "WebFetch":
-		ev.Action, ev.URL = policy.ActionNetwork, get("url")
+		url, err := StringField(toolInput, "url", false)
+		if err != nil {
+			return nil, err
+		}
+		ev.Action, ev.URL = policy.ActionNetwork, url
 	default:
 		// MCP tool calls are named mcp__<server>__<tool>; gate them by name.
 		if strings.HasPrefix(toolName, "mcp__") {

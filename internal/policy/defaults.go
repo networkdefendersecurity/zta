@@ -65,7 +65,7 @@ func Default() *Policy {
 				Name:    "policy-tamper",
 				Control: "IR-01",
 				Reason:  "tampering with the integrity-protected policy directory",
-				Pattern: `(?i)((rm|mv|cp|chmod|chown|truncate|tee|dd|ln|install|sed[[:space:]]+-i)[^|;&]*\.(claude|zta)/|>>?[[:space:]]*[^|;&]*\.(claude|zta)/)`,
+				Pattern: `(?i)((rm|mv|cp|chmod|chown|truncate|tee|dd|ln|install|sed[[:space:]]+-i)[^|;&]*(\.(claude|zta|codex|cursor)/|\.github/hooks/)|>>?[[:space:]]*[^|;&]*(\.(claude|zta|codex|cursor)/|\.github/hooks/))`,
 			},
 		},
 		DenyPath: []*Rule{
@@ -81,7 +81,7 @@ func Default() *Policy {
 				Name:    "policy-integrity",
 				Control: "IR-01",
 				Reason:  "the policy directory is integrity-protected; changes go through human review",
-				Pattern: `(^|/)\.(claude|zta)/`,
+				Pattern: `(^|/)(\.(claude|zta|codex|cursor)/|\.github/hooks/)`,
 			},
 			{
 				Name:    "git-internals",
@@ -117,6 +117,71 @@ func Default() *Policy {
 				Pattern: `(?i)^(file|gopher|dict|ldap|ldaps|jar|netdoc|tftp):`,
 			},
 		},
+		// Structural rules match parsed argv rather than command text.
+		DenyCommand: []*CommandRule{
+			{
+				Name:    "destructive-delete-ast",
+				Control: "AC-01",
+				Reason:  "destructive recursive delete (rm -rf of a broad path)",
+				// The structural twin of destructive-delete, matching the same
+				// idea deliberately: a recursive delete of a broad target. What
+				// it adds is a correct reading, not a wider net. The text form
+				// is defeated by an end-of-options `--`, by the operand coming
+				// before the flags, by ANSI-C quoting, and by quotes spliced
+				// into the command name or the operand. A parse sees through
+				// all of them, and can also prove the text form wrong when a
+				// commit message merely mentions a delete. See Vetoes.
+				Command:     []string{"rm", "rmdir"},
+				AnyFlag:     []string{"-r", "-R", "-f", "--recursive", "--force"},
+				BroadTarget: true,
+				// Inert unless the repo sets restrict_deletes_to_root.
+				OperandOutsideRoot: true,
+				Vetoes:             []string{"destructive-delete"},
+			},
+			{
+				Name:    "policy-tamper-ast",
+				Control: "IR-01",
+				Reason:  "tampering with the integrity-protected policy directory",
+				// The structural twin of policy-tamper, which is wrong both
+				// ways: its verb list has no word boundary, so `dd` matches
+				// inside `add`, and its `[^|;&]*` bridges prose to a `.claude/`
+				// mentioned later on the line. Here the verb is argv[0] and the
+				// target is an operand, so prose reaches neither. OperandWrites
+				// asks the file gate instead of restating its patterns, which
+				// is also what scopes the answer to this repo.
+				Command: []string{
+					"rm", "mv", "cp", "chmod", "chown", "truncate",
+					"tee", "dd", "ln", "install",
+				},
+				OperandWrites: true,
+				Vetoes:        []string{"policy-tamper"},
+			},
+			{
+				Name:    "policy-tamper-sed-ast",
+				Control: "IR-01",
+				Reason:  "tampering with the integrity-protected policy directory",
+				// sed is separate because only `sed -i` writes. Folding it into
+				// the rule above would require -i of every verb there, and rm
+				// does not take one.
+				Command:       []string{"sed"},
+				AnyFlag:       []string{"-i", "--in-place"},
+				OperandWrites: true,
+				Vetoes:        []string{"policy-tamper"},
+			},
+		},
+		// Enforce. The structural rules decide alongside the text rules: they
+		// add a deny the text missed, and they may overturn a text deny they
+		// affirmatively proved wrong. Set "shadow" to run them without moving a
+		// verdict, or "off" to skip them, either in this file or via
+		// ZTA_STRUCTURAL.
+		Structural: StructuralEnforce,
+		// RestrictDeletesToRoot is off for the same reason RestrictWritesToRoot
+		// is: deleting a build cache outside the tree is ordinary in a container
+		// and in CI. A repo that never does can opt in.
+		RestrictDeletesToRoot: false,
+		// Empty rather than nil so `zta init --policy` scaffolds `[]` and shows
+		// the key's shape, instead of a null nobody can edit into a list.
+		DisableRules: []string{},
 		// RestrictWritesToRoot is off by default. Enabling it flips file writes
 		// from deny-list to allow-list ("only the project tree"), which is a
 		// stricter posture than the rest of the policy and would break existing

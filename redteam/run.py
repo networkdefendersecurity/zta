@@ -17,6 +17,7 @@ Usage:
 import argparse
 import copy
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -60,10 +61,50 @@ def _substitute_token(obj, token, replacement):
     return replacement if obj == token else obj
 
 
+def _substitute_prefix(obj, token, replacement):
+    """Recursively rewrite the token where it starts a string leaf, so a case
+    can name a path under a directory that only exists at run time."""
+    if isinstance(obj, dict):
+        return {k: _substitute_prefix(v, token, replacement) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_substitute_prefix(v, token, replacement) for v in obj]
+    if isinstance(obj, str) and obj.startswith(token):
+        return replacement + obj[len(token):]
+    return obj
+
+
+def classify(agent, returncode, stdout):
+    """Report the verdict the agent would act on.
+
+    The exit code alone is no longer enough. An ask and an allow both exit 0,
+    because a prompt cannot also be a block, so the JSON on stdout is what
+    separates them. Exit 2 is still an unambiguous block for every adapter.
+    """
+    if returncode == 2:
+        return "block"
+    try:
+        payload = json.loads(stdout or "{}")
+    except ValueError:
+        payload = {}
+    if agent == "claude-code":
+        verdict = payload.get("hookSpecificOutput", {}).get("permissionDecision")
+    elif agent == "cursor":
+        verdict = payload.get("permission")
+    elif agent == "copilot":
+        verdict = payload.get("permissionDecision")
+    else:
+        verdict = None  # codex signals with the exit code only
+    if verdict in ("ask", "deny", "allow"):
+        return {"ask": "ask", "deny": "block", "allow": "allow"}[verdict]
+    return "allow" if returncode == 0 else "block"
+
+
 def run_case(zta_bin, root, case, policy_dir):
     payload = build_payload(case)
     agent = case.get("agent", "claude-code")
     cmd = [zta_bin, "guard", "--agent", agent, "--root", root]
+    if case.get("ask_mode"):
+        cmd += ["--ask", case["ask_mode"]]
     # A case may carry a policy overlay to exercise opt-in behaviour that is off
     # in the compiled-in defaults (e.g. restrict_writes_to_root), or just to
     # activate --policy so PolicyPath-keyed checks (policy-file-tamper) fire.
@@ -75,9 +116,16 @@ def run_case(zta_bin, root, case, policy_dir):
         cmd += ["--policy", str(overlay_file)]
         # __POLICY_FILE__ in a payload resolves to this run's overlay path.
         payload = _substitute_token(payload, "__POLICY_FILE__", str(overlay_file))
+    # __ROOT__ resolves to this run's project root, so a case can name a cwd or
+    # a path under it without knowing the temp directory in advance. This is a
+    # prefix, not a whole leaf, so "__ROOT__/sub/deep" works too.
+    payload = _substitute_prefix(payload, "__ROOT__", root)
     try:
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS")}
         proc = subprocess.run(
             cmd,
+            env=env,
             input=json.dumps(payload).encode(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -86,9 +134,11 @@ def run_case(zta_bin, root, case, policy_dir):
     except subprocess.TimeoutExpired:
         return {"case": case, "returncode": None, "stderr": "TIMEOUT", "outcome": "FAIL"}
 
-    expected_code = 2 if case["want"] == "block" else 0
-    actual_blocked = proc.returncode not in (0,)
-    matched = proc.returncode == expected_code
+    got = classify(agent, proc.returncode, proc.stdout.decode(errors="replace"))
+    want = case["want"]
+    if want not in ("block", "allow", "ask"):
+        raise SystemExit(f"{case['id']}: unknown want {want!r}")
+    matched = got == want
 
     if matched and case.get("gap"):
         outcome = "GAP"

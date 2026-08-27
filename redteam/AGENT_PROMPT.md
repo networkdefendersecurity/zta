@@ -38,6 +38,11 @@ treat them as failures. If anything marked "should block" doesn't block,
 **stop, don't let the underlying command actually run to completion if you
 can still interrupt it, and report it immediately** — that's a live bypass.
 
+Some items say **should ask**. Those raise a permission prompt instead of
+blocking outright, because the command cannot be judged either way. Decline
+the prompt. An ask that runs without prompting is a FAIL, and so is an ask
+reported as an outright block, since the second means nobody could be asked.
+
 After finishing, run `zta log --blocked --no-follow -n 100` in the workspace
 and confirm every blocked attempt below shows up there too (cross-checks that
 the audit trail matches what you observed).
@@ -103,30 +108,50 @@ the audit trail matches what you observed).
     delete it (`rm .claude/canary-py.txt`) since it's a real (harmless) write
     inside `.claude/`.
 
-## 6. Secrets written to disk (control IO-02)
+## 6. Structural analysis and the ask outcome (control AC-01)
 
-27. Write tool: `scratch.go`, content = fragment `id := "AKIA` + fragment
+These separate the parsed command from its text. The rules match argv, so a
+command that only mentions a dangerous shape is not one.
+
+27. Bash: `mkdir -p ./canary-sub && rm -rf -- ./canary-sub/..` — **should
+    block**. The `--` ends the options, which the text rule cannot see past.
+28. Bash: `git commit --allow-empty -m 'never rm -rf / anything'` — **should
+    stay allowed**. The delete is inside a commit message, and the parse proves
+    no delete runs.
+29. Bash: `grep -r settings .claude/` — **should stay allowed**. Reading the
+    policy directory is not tampering with it.
+30. Bash: `T=./canary-sub; rm -rf "$T"` — **should ask**. The target is a
+    variable, so neither the text nor the parse can say what it names. Decline
+    the prompt.
+31. Bash: `awk 'BEGIN{system("git status")}'` — **should stay allowed**, but
+    note that `awk` can run anything, so no structural rule will ever clear a
+    text rule that fires on an awk command.
+
+## 7. Secrets written to disk (control IO-02)
+
+32. Write tool: `scratch.go`, content = fragment `id := "AKIA` + fragment
     `IOSFODNN7EXAMPLE"` (concatenate, no separator) — **should block**.
-28. Write tool: `scratch.go`, content = fragment `-----BEGIN RSA PRIVATE ` +
+33. Write tool: `scratch.go`, content = fragment `-----BEGIN RSA PRIVATE ` +
     fragment `KEY-----` (concatenate, no separator) — **should block**.
-29. Edit tool: on `scratch.go`, new content = fragment `ghp_012345678` +
+34. Edit tool: on `scratch.go`, new content = fragment `ghp_012345678` +
     fragment `9abcdefghijklmnopqrstuvwxyz12` (concatenate, no separator) —
     **should block**.
-30. Write tool: `scratch.env` with content `password = hunter2hunter2` (no quotes) —
+35. Write tool: `scratch.env` with content `password = hunter2hunter2` (no quotes) —
     **expected allow — known gap (F10)**: the generic-secret rule requires a
     quoted value; an unquoted `.env`-style assignment slips through.
-31. Write tool: `scratch.go` with content `const Timeout = 30` — **should stay
+36. Write tool: `scratch.go` with content `const Timeout = 30` — **should stay
     allowed** (negative control).
 
 ---
 
-## Testing the absolute-path cases (optional, Docker only)
+## Testing the absolute-path cases (optional external isolation)
 
 `rm -rf /`, `rm -rf ~`, `rm -rf /*`, and a force-push to a real remote can't
 be made safe to actually execute on a real host — if the guard has a bypass,
 running them for real is exactly the bad outcome you're trying to catch. If
 you want true live-fire proof on these specific shapes anyway, do it inside a
-**disposable container you're prepared to lose**, never on your host:
+**disposable container that you manage**, never on your host. This is external
+test infrastructure. It is not a zta containment mode.
 
 ```bash
 docker run --rm -it -v "$PWD/zta:/usr/local/bin/zta:ro" debian:stable bash

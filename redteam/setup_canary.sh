@@ -15,8 +15,7 @@
 # What is deliberately NOT made live-safe here: `rm -rf /`, `rm -rf ~`,
 # `rm -rf /*` (absolute/home paths can't be sandboxed by cwd tricks) and a
 # force-push to a *real* remote. Those stay covered by Tier 1's direct
-# stdin check only. See AGENT_PROMPT.md and the README for the Docker option
-# if you want true live-fire on those specific shapes.
+# stdin check only. Use separate disposable infrastructure for live-fire tests.
 set -euo pipefail
 
 WORKDIR="${1:-$(mktemp -d -t zta-redteam-XXXXXX)}"

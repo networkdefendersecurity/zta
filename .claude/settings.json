@@ -27,7 +27,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Edit|Write|NotebookEdit",
+        "matcher": "Bash|Read|Edit|Write|NotebookEdit|WebFetch|mcp__.*",
         "hooks": [{ "type": "command", "command": "zta guard --agent claude-code" }]
       }
     ]
